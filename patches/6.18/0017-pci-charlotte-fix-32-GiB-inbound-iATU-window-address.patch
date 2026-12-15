@@ -1,0 +1,26 @@
+From 576a3bfb767280da0e0c883921b8bed2bd9d3909 Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 12:32:10 +0800
+Subject: [PATCH 17/17] pci: charlotte: fix 32 GiB inbound iATU window address
+ (0x800000000)
+
+---
+ drivers/pci/controller/dwc/pcie-charlotte.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
+index f5cca1ed4..e825057f7 100644
+--- a/drivers/pci/controller/dwc/pcie-charlotte.c
++++ b/drivers/pci/controller/dwc/pcie-charlotte.c
+@@ -679,7 +679,7 @@ static const struct {
+ 	{ 0x100000000ULL, 0x100000000ULL },	/* 4 - 8 GiB */
+ 	{ 0x200000000ULL, 0x100000000ULL },	/* 8 - 12 GiB */
+ 	{ 0x300000000ULL, 0x100000000ULL },	/* 12 - 16 GiB */
+-	{ 0x8000000000ULL, 0x020000000ULL },	/* 512 - 520 GiB */
++	{ 0x800000000ULL, 0x100000000ULL },	/* 32 - 36 GiB (W515x high RAM) */
+ };
+ 
+ static void clt_prog_dma_windows(struct dw_pcie *pci)
+-- 
+2.56.1
+
