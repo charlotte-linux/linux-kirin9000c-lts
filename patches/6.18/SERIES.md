@@ -20,6 +20,13 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0013` | `arm64: dts: hisilicon: add HUAWEI QingYun W515x-B016 (charlotte) board` | Local (Phase 0) |
 | `0014` | `watchdog: add HiSilicon Kirin 9000C WDT V500 deadman driver` | Local (Phase 0) |
 | `0015` | `ufs: charlotte: adapt pwr_change_notify to 6.18.68 variant_ops API` | Local (Phase 0) |
+| `0016` | `efi/libstub: charlotte: preserve GOP across ExitBootServices` | Local (Phase 0) |
+| `0017` | `pci: charlotte: fix 32 GiB inbound iATU window and enable FF-A TBU bypass on rc0` | Local (Phase 0) |
+| `0018` | `firmware: add HiSilicon Kirin 9000C direct FF-A transport (SP 0x8004)` | Local (Phase 1) |
+| `0019` | `pci: charlotte: use shared FF-A/gpiod and stabilize Gen3 link training` | Local (Phase 1) |
+| `0020` | `soc: charlotte: add FF-A IP regulators and CRGPERI peripheral clocks` | Local (Phase 1) |
+| `0021` | `gpio/i2c: charlotte: add HiV500 GPIO and I2C v400 master drivers` | Local (Phase 1) |
+| `0022` | `platform/thermal/dts: charlotte: add EC hub, on-die Tsense, and W515x Phase 1 DT` | Local (Phase 1) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)

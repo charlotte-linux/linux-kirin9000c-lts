@@ -1,0 +1,290 @@
+From 8ccab647b82c96f08ef4be3cb15650c14c76ea72 Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 13:26:08 +0800
+Subject: [PATCH 18/22] firmware: add HiSilicon Kirin 9000C direct FF-A
+ transport (SP 0x8004)
+
+---
+ drivers/firmware/Kconfig               |   8 ++
+ drivers/firmware/Makefile              |   1 +
+ drivers/firmware/charlotte-ffa.c       | 168 +++++++++++++++++++++++++
+ include/linux/firmware/charlotte-ffa.h |  61 +++++++++
+ 4 files changed, 238 insertions(+)
+ create mode 100644 drivers/firmware/charlotte-ffa.c
+ create mode 100644 include/linux/firmware/charlotte-ffa.h
+
+diff --git a/drivers/firmware/Kconfig b/drivers/firmware/Kconfig
+index bbd2155d8..e36c93029 100644
+--- a/drivers/firmware/Kconfig
++++ b/drivers/firmware/Kconfig
+@@ -288,6 +288,14 @@ source "drivers/firmware/arm_ffa/Kconfig"
+ source "drivers/firmware/broadcom/Kconfig"
+ source "drivers/firmware/cirrus/Kconfig"
+ source "drivers/firmware/google/Kconfig"
++config CHARLOTTE_FFA
++	bool "HiSilicon Kirin 9000C direct FF-A transport (SP 0x8004)"
++	depends on ARM64 && HAVE_ARM_SMCCC
++	help
++	  Direct Arm FF-A 1.1 transport for the Kirin 9000C ("charlotte")
++	  platdrv secure partition (endpoint 0x8004), bypassing the mainline
++	  arm_ffa SMCCC 1.2 version gate.
++
+ source "drivers/firmware/efi/Kconfig"
+ source "drivers/firmware/imx/Kconfig"
+ source "drivers/firmware/meson/Kconfig"
+diff --git a/drivers/firmware/Makefile b/drivers/firmware/Makefile
+index 4ddec2820..6cd807cbd 100644
+--- a/drivers/firmware/Makefile
++++ b/drivers/firmware/Makefile
+@@ -26,6 +26,7 @@ obj-$(CONFIG_TURRIS_MOX_RWTM)	+= turris-mox-rwtm.o
+ obj-y				+= arm_ffa/
+ obj-y				+= arm_scmi/
+ obj-y				+= broadcom/
++obj-$(CONFIG_CHARLOTTE_FFA)	+= charlotte-ffa.o
+ obj-y				+= cirrus/
+ obj-y				+= meson/
+ obj-y				+= microchip/
+diff --git a/drivers/firmware/charlotte-ffa.c b/drivers/firmware/charlotte-ffa.c
+new file mode 100644
+index 000000000..522f4a4c3
+--- /dev/null
++++ b/drivers/firmware/charlotte-ffa.c
+@@ -0,0 +1,168 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * HiSilicon Kirin 9000C ("charlotte") direct FF-A transport for the
++ * "platdrv" secure partition (SP 0x8004).
++ *
++ * Mainline drivers/firmware/arm_ffa/ requires SMCCC >= 1.2, whereas the
++ * W515x / Kirin 9000C BL31 advertises SMCCC 1.0 via PSCI while hosting an
++ * FF-A 1.1 SPMC with platdrv at fixed endpoint ID 0x8004.  Direct requests
++ * require no RX/TX shared buffer handshake and serve PCIe, IP regulators,
++ * clocks, on-die thermal sensors, DPU display security, and Maleoon 910 GPU.
++ */
++
++#define pr_fmt(fmt) "charlotte-ffa: " fmt
++
++#include <linux/arm-smccc.h>
++#include <linux/errno.h>
++#include <linux/export.h>
++#include <linux/firmware/charlotte-ffa.h>
++#include <linux/module.h>
++#include <linux/printk.h>
++#include <linux/spinlock.h>
++#include <linux/string.h>
++
++#define FFA_FID_ERROR			0x84000060U
++#define FFA_FID_SUCCESS			0x84000061U
++#define FFA_FID_INTERRUPT		0x84000062U
++#define FFA_FID_VERSION			0x84000063U
++#define FFA_FID_YIELD			0x8400006cU
++#define FFA_FID_RUN			0x8400006dU
++#define FFA_FID_ID_GET			0x84000069U
++#define FFA_FID_MSG_SEND_DIRECT_REQ	0x8400006fU
++#define FFA_FID_MSG_SEND_DIRECT_RESP	0x84000070U
++
++#define CHARLOTTE_FFA_VERSION_1_1	0x00010001U
++#define CHARLOTTE_PLATDRV_SP_ID		0x8004U
++#define CHARLOTTE_FFA_MAX_RETRIES	100
++
++static DEFINE_RAW_SPINLOCK(charlotte_ffa_lock);
++static int charlotte_ffa_state; /* 0 = uninit, 1 = ready, <0 = error */
++static u16 charlotte_ffa_src_id;
++
++static inline void charlotte_ffa_smc(struct arm_smccc_1_2_regs *a,
++				     struct arm_smccc_1_2_regs *r)
++{
++	memset(r, 0, sizeof(*r));
++	arm_smccc_1_2_smc(a, r);
++}
++
++static int charlotte_ffa_init_locked(void)
++{
++	struct arm_smccc_1_2_regs a = { }, r;
++	u32 ffa_ver;
++
++	if (charlotte_ffa_state != 0)
++		return charlotte_ffa_state > 0 ? 0 : charlotte_ffa_state;
++
++	a.a0 = FFA_FID_VERSION;
++	a.a1 = CHARLOTTE_FFA_VERSION_1_1;
++	charlotte_ffa_smc(&a, &r);
++	if ((s32)r.a0 < 0) {
++		pr_warn("FF-A version handshake failed: %#lx\n", r.a0);
++		charlotte_ffa_state = -EOPNOTSUPP;
++		return charlotte_ffa_state;
++	}
++	ffa_ver = (u32)r.a0;
++
++	memset(&a, 0, sizeof(a));
++	a.a0 = FFA_FID_ID_GET;
++	charlotte_ffa_smc(&a, &r);
++	if (r.a0 != FFA_FID_SUCCESS) {
++		pr_warn("FF-A ID_GET failed: %#lx\n", r.a0);
++		charlotte_ffa_state = -EIO;
++		return charlotte_ffa_state;
++	}
++
++	charlotte_ffa_src_id = r.a2 & 0xffff;
++	charlotte_ffa_state = 1;
++	pr_info("initialized FF-A v%u.%u (src=%#x dst=%#x)\n",
++		(ffa_ver >> 16) & 0x7fff, ffa_ver & 0xffff,
++		charlotte_ffa_src_id, CHARLOTTE_PLATDRV_SP_ID);
++	return 0;
++}
++
++int charlotte_ffa_send_direct(struct charlotte_ffa_data *msg)
++{
++	struct arm_smccc_1_2_regs a = { }, r;
++	unsigned long flags;
++	unsigned int i;
++	int ret;
++
++	if (!msg)
++		return -EINVAL;
++
++	raw_spin_lock_irqsave(&charlotte_ffa_lock, flags);
++
++	ret = charlotte_ffa_init_locked();
++	if (ret)
++		goto out_unlock;
++
++	a.a0 = FFA_FID_MSG_SEND_DIRECT_REQ;
++	a.a1 = ((u32)charlotte_ffa_src_id << 16) | CHARLOTTE_PLATDRV_SP_ID;
++	a.a2 = 0;
++	a.a3 = msg->data0;
++	a.a4 = msg->data1;
++	a.a5 = msg->data2;
++	a.a6 = msg->data3;
++	a.a7 = msg->data4;
++
++	charlotte_ffa_smc(&a, &r);
++	for (i = 0; i < CHARLOTTE_FFA_MAX_RETRIES; i++) {
++		if (r.a0 != FFA_FID_INTERRUPT && r.a0 != FFA_FID_YIELD)
++			break;
++		memset(&a, 0, sizeof(a));
++		a.a0 = FFA_FID_RUN;
++		a.a1 = r.a1;
++		charlotte_ffa_smc(&a, &r);
++	}
++
++	if (r.a0 == FFA_FID_ERROR) {
++		pr_err("FID %#lx failed with FFA error %ld\n",
++		       msg->data0, (long)r.a2);
++		ret = -EIO;
++		goto out_unlock;
++	}
++	if (r.a0 != FFA_FID_MSG_SEND_DIRECT_RESP) {
++		pr_warn("FID %#lx unexpected response %#lx\n",
++			msg->data0, r.a0);
++		ret = -EINVAL;
++		goto out_unlock;
++	}
++
++	msg->data0 = r.a3;
++	msg->data1 = r.a4;
++	msg->data2 = r.a5;
++	msg->data3 = r.a6;
++	msg->data4 = r.a7;
++	ret = 0;
++
++out_unlock:
++	raw_spin_unlock_irqrestore(&charlotte_ffa_lock, flags);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(charlotte_ffa_send_direct);
++
++int charlotte_ffa_call(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
++		       struct charlotte_ffa_data *resp)
++{
++	struct charlotte_ffa_data msg = {
++		.data0 = fid,
++		.data1 = a1,
++		.data2 = a2,
++		.data3 = a3,
++		.data4 = a4,
++	};
++	int ret;
++
++	ret = charlotte_ffa_send_direct(&msg);
++	if (ret)
++		return ret;
++
++	if (resp)
++		*resp = msg;
++	return 0;
++}
++EXPORT_SYMBOL_GPL(charlotte_ffa_call);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("HiSilicon Kirin 9000C direct FF-A transport (SP 0x8004)");
+diff --git a/include/linux/firmware/charlotte-ffa.h b/include/linux/firmware/charlotte-ffa.h
+new file mode 100644
+index 000000000..3b4035ecb
+--- /dev/null
++++ b/include/linux/firmware/charlotte-ffa.h
+@@ -0,0 +1,61 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * HiSilicon Kirin 9000C ("charlotte") direct FF-A transport for the
++ * "platdrv" secure partition (SP 0x8004).
++ */
++#ifndef _LINUX_FIRMWARE_CHARLOTTE_FFA_H
++#define _LINUX_FIRMWARE_CHARLOTTE_FFA_H
++
++#include <linux/types.h>
++
++/* Well-known platdrv SP 0x8004 function IDs (from vendor ffa_msg_id.h) */
++#define CHARLOTTE_FID_IP_REGULATOR		0xc3000700U
++#define CHARLOTTE_FID_THERMAL			0xc3000900U
++#define CHARLOTTE_FID_SMMUV3_BASE		0xc3001e00U
++#define CHARLOTTE_FID_PCIE_SET_TBU_BYPASS	0xc3002700U
++#define CHARLOTTE_FID_PCIE_SET_MEM_UNSEC	0xc3002702U
++#define CHARLOTTE_FID_PCIE_GET_VREF_SEL		0xc3002703U
++#define CHARLOTTE_FID_HVGR_TBU_BYPASS		0xc3003201U
++#define CHARLOTTE_FID_HVGR_SEC_CONFIG		0xc3003204U
++#define CHARLOTTE_FID_HVGR_CRG_RESET		0xc3003205U
++#define CHARLOTTE_FID_HVGR_SMMU_SET_SID		0xc3003207U
++#define CHARLOTTE_FID_HVGR_SET_QOS		0xc3003208U
++#define CHARLOTTE_FID_DISPLAY_DEFAULT_INIT	0xc3003700U
++#define CHARLOTTE_FID_DISPLAY_CH_SEC_CFG	0xc3003705U
++#define CHARLOTTE_FID_DISPLAY_SMMU_BYPASS	0xc3003706U
++#define CHARLOTTE_FID_DISPLAY_QOS_CFG		0xc3003707U
++#define CHARLOTTE_FID_CLK			0xc3003b00U
++#define CHARLOTTE_FID_TSENS_READ		0xc5009900U
++
++struct charlotte_ffa_data {
++	unsigned long data0;
++	unsigned long data1;
++	unsigned long data2;
++	unsigned long data3;
++	unsigned long data4;
++};
++
++#if IS_ENABLED(CONFIG_CHARLOTTE_FFA)
++int charlotte_ffa_send_direct(struct charlotte_ffa_data *msg);
++int charlotte_ffa_call(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
++		       struct charlotte_ffa_data *resp);
++int charlotte_clk_ffa_call(u64 a1, u64 a2, u64 a3, u64 a4);
++#else
++static inline int charlotte_ffa_send_direct(struct charlotte_ffa_data *msg)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline int charlotte_ffa_call(u32 fid, u64 a1, u64 a2, u64 a3, u64 a4,
++				     struct charlotte_ffa_data *resp)
++{
++	return -EOPNOTSUPP;
++}
++
++static inline int charlotte_clk_ffa_call(u64 a1, u64 a2, u64 a3, u64 a4)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++
++#endif /* _LINUX_FIRMWARE_CHARLOTTE_FFA_H */
+-- 
+2.56.1
+

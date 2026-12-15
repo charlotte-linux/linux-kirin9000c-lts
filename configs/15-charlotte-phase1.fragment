@@ -1,0 +1,33 @@
+# Phase 1: Shared FF-A transport, IP regulators, CRG clocks, GPIO v500, I2C v400,
+# EC Hub (RTC + fan/NTC hwmon), and on-die Tsense thermal sensors.
+
+# Shared FF-A SP 0x8004 (platdrv) transport
+CONFIG_CHARLOTTE_FFA=y
+
+# IP power-domain regulators (media1/vivobus/dsssubsys/g3d/asp via FF-A)
+CONFIG_REGULATOR=y
+CONFIG_REGULATOR_CHARLOTTE_IP=y
+
+# Peripheral CRG clocks + FF-A clock helper
+CONFIG_COMMON_CLK_CHARLOTTE=y
+
+# GPIO v500 (10 banks on W515x) + sysfs diagnostics
+CONFIG_GPIOLIB=y
+CONFIG_GPIO_CDEV=y
+CONFIG_GPIO_HIV500=y
+
+# I2C v400 master (i2c2/3/4/6/7) + /dev/i2c-* chardev for i2cdetect
+CONFIG_I2C=y
+CONFIG_I2C_CHARDEV=y
+CONFIG_I2C_CHARLOTTE_V400=y
+
+# EC Hub @ i2c7 0x38 (RTC + fan0 RPM + NTC temperatures)
+CONFIG_ARM64_PLATFORM_DEVICES=y
+CONFIG_HWMON=y
+CONFIG_RTC_CLASS=y
+CONFIG_RTC_HCTOSYS=y
+CONFIG_CHARLOTTE_ECHUB=y
+
+# On-die Kirin 9000C Tsense thermal zones (cluster0/1/2, gpu, modem, npu, peri)
+CONFIG_THERMAL=y
+CONFIG_CHARLOTTE_TSENS=y

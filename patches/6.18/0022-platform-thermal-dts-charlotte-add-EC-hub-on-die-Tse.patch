@@ -1,0 +1,900 @@
+From 1ecca6d3bdade15314527076d5fbc482beee7502 Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 13:26:09 +0800
+Subject: [PATCH 22/22] platform/thermal/dts: charlotte: add EC hub, on-die
+ Tsense, and W515x Phase 1 DT
+
+---
+ .../boot/dts/hisilicon/charlotte-w515x.dts    | 274 ++++++++++++++-
+ drivers/platform/arm64/Kconfig                |  10 +
+ drivers/platform/arm64/Makefile               |   1 +
+ drivers/platform/arm64/charlotte-echub.c      | 329 ++++++++++++++++++
+ drivers/thermal/Kconfig                       |   7 +
+ drivers/thermal/Makefile                      |   1 +
+ drivers/thermal/charlotte-tsens.c             | 163 +++++++++
+ 7 files changed, 775 insertions(+), 10 deletions(-)
+ create mode 100644 drivers/platform/arm64/charlotte-echub.c
+ create mode 100644 drivers/thermal/charlotte-tsens.c
+
+diff --git a/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts b/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
+index 18bcbaf78..2ab1b9753 100644
+--- a/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
++++ b/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
+@@ -2,18 +2,20 @@
+ /*
+  * HUAWEI QingYun W515x-B016 (mainboard SP1PANGUXM, Kirin 9000C / "charlotte")
+  *
+- * Phase 0 Boot #2 minimal isolated profile:
+- * - Keeps ONLY the proven 14 low-memory reserved-memory nodes from charlotte.dtsi
+- *   (plus canonical ramoops on pstore-mem@2fc40000) to avoid colliding with
+- *   UEFI/GRUB kernel/initramfs load addresses in mid-RAM.
+- * - Drops stdout-path = &uart0 (no serial cable attached).
+- * - W515x CPU OPPs (418-1530 / 418-2150 / 1239-2487 MHz).
+- * - UFS + USB (DWC3 + RTL8153) enabled; PCIe0/PCIe1 disabled for minimal Boot #2
+- *   isolation (PCIe0 ASM1064 SATA re-enabled immediately after Boot #2 succeeds).
++ * Phase 0 + Phase 1 hardware profile:
++ * - 12 CPU cores (3 clusters: 418-1530 / 418-2150 / 1239-2487 MHz) + KVM VHE
++ * - Samsung UFS (HUF-S HS-G4) + USB 3.0 (DWC3 + xHCI + RTL8153 GbE)
++ * - PCIe0 onboard ASMedia ASM1064 SATA AHCI (reset via gpio1 pin 14)
++ * - Peripheral CRG clocks (0xffb85000) & FF-A IP power-domain regulators
++ * - 10 HiV500 GPIO banks + 5 I2C v400 masters (i2c2/3/4/6/7)
++ * - Huawei EC Hub @ i2c7 0x38 (hardware RTC + fan0 RPM + NTC hwmon)
++ * - On-die Kirin 9000C Tsense thermal zones (cluster0/1/2, gpu, modem, npu, peri)
++ * - Hardware WDT V500 deadman + ramoops pstore @ 0x2fc40000
+  */
+ 
+ /dts-v1/;
+ 
++#include <dt-bindings/gpio/gpio.h>
+ #include "charlotte.dtsi"
+ 
+ / {
+@@ -22,6 +24,11 @@ / {
+ 
+ 	aliases {
+ 		serial0 = &uart0;
++		i2c2 = &i2c2;
++		i2c3 = &i2c3;
++		i2c4 = &i2c4;
++		i2c6 = &i2c6;
++		i2c7 = &i2c7;
+ 	};
+ 
+ 	chosen {
+@@ -93,6 +100,248 @@ w515x_opp2: w515x-opp-table-2 {
+ 		};
+ 	};
+ 
++	crg_ctrl: clock-controller@ffb85000 {
++		compatible = "hisilicon,charlotte-crg";
++		reg = <0x0 0xffb85000 0x0 0x1000>;
++		#clock-cells = <1>;
++	};
++
++	ip_regulators: charlotte-ip-regulators {
++		compatible = "hisilicon,charlotte-ip-regulator";
++
++		reg_media1_subsys: media1-subsys {
++			regulator-name = "media1_subsys";
++			hisilicon,regulator-id = <0x00>;
++			regulator-boot-on;
++			regulator-always-on;
++		};
++
++		reg_media2_subsys: media2-subsys {
++			regulator-name = "media2_subsys";
++			hisilicon,regulator-id = <0x01>;
++		};
++
++		reg_vivobus: vivobus {
++			regulator-name = "vivobus";
++			hisilicon,regulator-id = <0x02>;
++			vin-supply = <&reg_media1_subsys>;
++			regulator-boot-on;
++			regulator-always-on;
++		};
++
++		reg_dsssubsys: dsssubsys {
++			regulator-name = "dsssubsys";
++			hisilicon,regulator-id = <0x04>;
++			vin-supply = <&reg_vivobus>;
++			regulator-boot-on;
++			regulator-always-on;
++		};
++
++		reg_asp: asp {
++			regulator-name = "asp";
++			hisilicon,regulator-id = <0x0c>;
++		};
++
++		reg_g3d: g3d {
++			regulator-name = "g3d";
++			hisilicon,regulator-id = <0x0d>;
++		};
++
++		reg_vivobus_autodiv: vivobus-autodiv {
++			regulator-name = "vivobus_autodiv";
++			hisilicon,regulator-id = <0x0e>;
++		};
++	};
++
++	tsens: charlotte-tsens {
++		compatible = "hisilicon,charlotte-tsens";
++		hisilicon,adc-start = <0x1a8>;
++		hisilicon,adc-end = <0x2cf>;
++		hisilicon,adc-delta = <5>;
++	};
++
++	/* HiV500 GPIO banks (10 active banks on QingYun W515x) */
++	gpio0: gpio@ff802000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xff802000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x23a IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio1: gpio@ff806000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xff806000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x23b IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio2: gpio@ff812000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xff812000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x23e IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio3: gpio@ee267000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xee267000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x248 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio5: gpio@fb22a000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xfb22a000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x240 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio6: gpio@fb22e000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xfb22e000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x241 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio7: gpio@fb232000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xfb232000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x242 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio8: gpio@fb236000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xfb236000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x243 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio10: gpio@efb05000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xefb05000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x24a IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio11: gpio@efb06000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xefb06000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x2a4 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	/* HiSilicon I2C v400 masters (i2c2/3/4/6/7) */
++	i2c2: i2c@ff88b000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88b000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x164 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 0>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x78 0x7c 0x80 6>;
++		speed-mode = <0>;
++		hisilicon,pinmux = <0xff800008 0xff801008 2>,
++				   <0xff800010 0xff801010 2>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++	};
++
++	i2c3: i2c@ff88c000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88c000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x165 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 1>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x78 0x7c 0x80 7>;
++		speed-mode = <1>;
++		hold-time = <0x430043>;
++		hisilicon,pinmux = <0xfb2287ac 0xfb2297ac 1>,
++				   <0xfb2287b0 0xfb2297b0 1>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++		/* Audio codec sits at 0x33 (wired in Phase 4) */
++	};
++
++	i2c4: i2c@ff88d000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88d000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x166 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 2>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x78 0x7c 0x80 27>;
++		speed-mode = <0>;
++		hold-time = <0x430043>;
++		hisilicon,pinmux = <0xff800700 0xff801700 1>,
++				   <0xff800704 0xff801704 1>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++		/* Lontium LT9611UX HDMI 2.0 bridge sits at 0x2b (wired in Phase 2) */
++	};
++
++	i2c6: i2c@ff88e000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88e000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x167 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 3>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x60 0x64 0x68 19>;
++		speed-mode = <1>;
++		hisilicon,pinmux = <0xff810010 0xff811010 1>,
++				   <0xff810014 0xff811014 1>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++	};
++
++	i2c7: i2c@ff88f000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88f000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x168 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 4>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x60 0x64 0x68 14>;
++		speed-mode = <1>;
++		hold-time = <0x430043>;
++		hisilicon,pinmux = <0xfb228794 0xfb229794 4>,
++				   <0xfb228798 0xfb229798 4>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		echub: echub@38 {
++			compatible = "huawei,charlotte-echub";
++			reg = <0x38>;
++		};
++	};
++
+ 	watchdog0: watchdog@ff4e1000 {
+ 		compatible = "hisilicon,wdtv500";
+ 		reg = <0x0 0xff4e1000 0x0 0x1000>;
+@@ -108,6 +357,7 @@ pstore-mem@2fc40000 {
+ 			ftrace-size = <0x0>;
+ 			pmsg-size = <0x20000>;
+ 			ecc-size = <0x0>;
++			dump-oops;
+ 		};
+ 	};
+ };
+@@ -129,11 +379,15 @@ &ufs {
+ 	status = "okay";
+ };
+ 
+-/* Disabled on Boot #2 to isolate pure UFS+USB+NIC+ramoops boot first */
++/* Onboard ASMedia ASM1064 SATA AHCI controller on PCIe0 */
+ &pcie0 {
+-	status = "disabled";
++	/delete-property/ perst-gpio;
++	reset-gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
++	status = "okay";
+ };
+ 
++/* External x1 PCIe1 slot disabled (target is onboard HDMI + Maleoon 910) */
+ &pcie1 {
++	/delete-property/ perst-gpio;
+ 	status = "disabled";
+ };
+diff --git a/drivers/platform/arm64/Kconfig b/drivers/platform/arm64/Kconfig
+index 10f905d7d..517165fa2 100644
+--- a/drivers/platform/arm64/Kconfig
++++ b/drivers/platform/arm64/Kconfig
+@@ -90,4 +90,14 @@ config EC_LENOVO_THINKPAD_T14S
+ 
+ 	  Say M or Y here to include this support.
+ 
++config CHARLOTTE_ECHUB
++	tristate "Huawei QingYun W515x Embedded Controller (echub)"
++	depends on I2C && OF
++	select RTC_CLASS
++	select HWMON
++	help
++	  Support for the Huawei PC Embedded Controller ("echub") on
++	  Kirin 9000C QingYun W515x boards, providing RTC, fan speed RPM,
++	  and board NTC temperature telemetry over I2C.
++
+ endif # ARM64_PLATFORM_DEVICES
+diff --git a/drivers/platform/arm64/Makefile b/drivers/platform/arm64/Makefile
+index 60c131cff..68728db33 100644
+--- a/drivers/platform/arm64/Makefile
++++ b/drivers/platform/arm64/Makefile
+@@ -8,4 +8,5 @@
+ obj-$(CONFIG_EC_ACER_ASPIRE1)	+= acer-aspire1-ec.o
+ obj-$(CONFIG_EC_HUAWEI_GAOKUN)	+= huawei-gaokun-ec.o
+ obj-$(CONFIG_EC_LENOVO_YOGA_C630) += lenovo-yoga-c630.o
++obj-$(CONFIG_CHARLOTTE_ECHUB)	+= charlotte-echub.o
+ obj-$(CONFIG_EC_LENOVO_THINKPAD_T14S) += lenovo-thinkpad-t14s.o
+diff --git a/drivers/platform/arm64/charlotte-echub.c b/drivers/platform/arm64/charlotte-echub.c
+new file mode 100644
+index 000000000..b4ef9c6ae
+--- /dev/null
++++ b/drivers/platform/arm64/charlotte-echub.c
+@@ -0,0 +1,329 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Huawei PC Embedded Controller ("echub") I2C driver for QingYun W515x-B016.
++ *
++ * Talks to the board EC at i2c7 address 0x38 using the Huawei echub SMBus/I2C
++ * framing with CRC-8 PEC verification, exposing:
++ *  - Real-time clock (RTC: CMD_GET_TIME=0x0218, CMD_SET_TIME=0x0208)
++ *  - hwmon interface ("charlotte_ec"): fan0 RPM (0x027c) and board NTC
++ *    temperature sensors (0x0261).
++ */
++
++#include <linux/bcd.h>
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/hwmon.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/rtc.h>
++#include <linux/slab.h>
++
++#define ECHUB_CMD_SET_TIME	0x0208
++#define ECHUB_CMD_GET_TIME	0x0218
++#define ECHUB_CMD_NTC_TEMP	0x0261
++#define ECHUB_CMD_FAN_SPEED	0x027c
++
++struct echub_ntc_desc {
++	const char *label;
++	u8 channel;
++};
++
++static const struct echub_ntc_desc echub_ntc_channels[] = {
++	{ "soc_side",     0x05 },
++	{ "type_c",       0x07 },
++	{ "charger_mos",  0x08 },
++	{ "ambience",     0x0f },
++	{ "type_c_conn2", 0x2f },
++};
++
++struct charlotte_echub {
++	struct i2c_client *client;
++	struct mutex lock;
++	struct rtc_device *rtc;
++};
++
++static int echub_read_reg(struct charlotte_echub *ec, u16 reg, u8 arg,
++			  u8 *val, size_t len)
++{
++	u8 tx[4] = {
++		(u8)(reg >> 8),
++		(u8)(reg & 0xff),
++		0x01,
++		arg,
++	};
++	struct i2c_msg msgs[2] = {
++		{
++			.addr = ec->client->addr,
++			.flags = 0,
++			.len = sizeof(tx),
++			.buf = tx,
++		},
++		{
++			.addr = ec->client->addr,
++			.flags = I2C_M_RD,
++			.len = len,
++			.buf = val,
++		},
++	};
++	int ret;
++
++	mutex_lock(&ec->lock);
++	ret = i2c_transfer(ec->client->adapter, msgs, 2);
++	mutex_unlock(&ec->lock);
++
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
++	if (val[0] != 0)
++		return -EIO;
++	if (val[1] != 1 && val[1] != 2)
++		return -EINVAL;
++	return 0;
++}
++
++static int echub_transfer(struct charlotte_echub *ec, u16 reg,
++			  const u8 *wb, size_t wblen, u8 *rb, size_t rblen)
++{
++	u8 tx[3 + 32];
++	u8 rx[3 + 32];
++	struct i2c_msg msgs[2];
++	int ret;
++
++	if (wblen > 32 || rblen > 32)
++		return -EINVAL;
++
++	tx[0] = (u8)(reg >> 8);
++	tx[1] = (u8)(reg & 0xff);
++	tx[2] = (u8)wblen;
++	if (wb && wblen)
++		memcpy(&tx[3], wb, wblen);
++
++	msgs[0].addr = ec->client->addr;
++	msgs[0].flags = 0;
++	msgs[0].len = 3 + wblen;
++	msgs[0].buf = tx;
++
++	msgs[1].addr = ec->client->addr;
++	msgs[1].flags = I2C_M_RD;
++	msgs[1].len = rblen ? (3 + rblen) : 2;
++	msgs[1].buf = rx;
++
++	mutex_lock(&ec->lock);
++	ret = i2c_transfer(ec->client->adapter, msgs, 2);
++	mutex_unlock(&ec->lock);
++
++	if (ret != 2)
++		return ret < 0 ? ret : -EIO;
++	if (rx[0] != 0)
++		return -EIO;
++	if (rb && rblen)
++		memcpy(rb, &rx[2], rblen);
++	return 0;
++}
++
++/* RTC operations */
++static int echub_rtc_read_time(struct device *dev, struct rtc_time *tm)
++{
++	struct charlotte_echub *ec = dev_get_drvdata(dev);
++	u8 rb[7] = { };
++	int ret;
++
++	ret = echub_transfer(ec, ECHUB_CMD_GET_TIME, NULL, 0, rb, sizeof(rb));
++	if (ret)
++		return ret;
++
++	tm->tm_sec  = bcd2bin(rb[0] & 0x7f);
++	tm->tm_min  = bcd2bin(rb[1] & 0x7f);
++	tm->tm_hour = bcd2bin(rb[2] & 0x3f);
++	tm->tm_wday = bcd2bin(rb[3] & 0x07);
++	tm->tm_mday = bcd2bin(rb[4] & 0x3f);
++	tm->tm_mon  = bcd2bin(rb[5] & 0x1f) - 1;
++	tm->tm_year = bcd2bin(rb[6]) + 100;
++
++	return rtc_valid_tm(tm);
++}
++
++static int echub_rtc_set_time(struct device *dev, struct rtc_time *tm)
++{
++	struct charlotte_echub *ec = dev_get_drvdata(dev);
++	u8 wb[7];
++
++	if (tm->tm_year < 100 || tm->tm_year > 199)
++		return -EINVAL;
++
++	wb[0] = bin2bcd(tm->tm_sec);
++	wb[1] = bin2bcd(tm->tm_min);
++	wb[2] = bin2bcd(tm->tm_hour);
++	wb[3] = bin2bcd(tm->tm_wday);
++	wb[4] = bin2bcd(tm->tm_mday);
++	wb[5] = bin2bcd(tm->tm_mon + 1);
++	wb[6] = bin2bcd(tm->tm_year - 100);
++
++	return echub_transfer(ec, ECHUB_CMD_SET_TIME, wb, sizeof(wb), NULL, 0);
++}
++
++static const struct rtc_class_ops echub_rtc_ops = {
++	.read_time = echub_rtc_read_time,
++	.set_time = echub_rtc_set_time,
++};
++
++/* hwmon operations */
++static umode_t echub_hwmon_is_visible(const void *data,
++				      enum hwmon_sensor_types type,
++				      u32 attr, int channel)
++{
++	switch (type) {
++	case hwmon_fan:
++		if (channel == 0 && (attr == hwmon_fan_input || attr == hwmon_fan_label))
++			return 0444;
++		break;
++	case hwmon_temp:
++		if (channel < ARRAY_SIZE(echub_ntc_channels) &&
++		    (attr == hwmon_temp_input || attr == hwmon_temp_label))
++			return 0444;
++		break;
++	default:
++		break;
++	}
++	return 0;
++}
++
++static int echub_hwmon_read(struct device *dev, enum hwmon_sensor_types type,
++			    u32 attr, int channel, long *val)
++{
++	struct charlotte_echub *ec = dev_get_drvdata(dev);
++	u8 buf[5] = { };
++	int ret;
++
++	if (type == hwmon_fan && attr == hwmon_fan_input && channel == 0) {
++		ret = echub_read_reg(ec, ECHUB_CMD_FAN_SPEED, 0x0, buf, sizeof(buf));
++		if (ret)
++			return ret;
++		*val = ((u16)buf[3] << 8) | buf[2];
++		return 0;
++	}
++
++	if (type == hwmon_temp && attr == hwmon_temp_input &&
++	    channel < ARRAY_SIZE(echub_ntc_channels)) {
++		s16 raw;
++
++		ret = echub_read_reg(ec, ECHUB_CMD_NTC_TEMP,
++				     echub_ntc_channels[channel].channel,
++				     buf, sizeof(buf));
++		if (ret)
++			return ret;
++		raw = (s16)(((u16)buf[3] << 8) | buf[2]);
++		*val = (long)raw * 100; /* 0.1 degC -> millidegC */
++		return 0;
++	}
++
++	return -EOPNOTSUPP;
++}
++
++static int echub_hwmon_read_string(struct device *dev,
++				   enum hwmon_sensor_types type,
++				   u32 attr, int channel, const char **str)
++{
++	if (type == hwmon_fan && attr == hwmon_fan_label && channel == 0) {
++		*str = "fan0";
++		return 0;
++	}
++	if (type == hwmon_temp && attr == hwmon_temp_label &&
++	    channel < ARRAY_SIZE(echub_ntc_channels)) {
++		*str = echub_ntc_channels[channel].label;
++		return 0;
++	}
++	return -EOPNOTSUPP;
++}
++
++static const struct hwmon_channel_info *const echub_hwmon_info[] = {
++	HWMON_CHANNEL_INFO(fan, HWMON_F_INPUT | HWMON_F_LABEL),
++	HWMON_CHANNEL_INFO(temp,
++			   HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL,
++			   HWMON_T_INPUT | HWMON_T_LABEL),
++	NULL
++};
++
++static const struct hwmon_ops echub_hwmon_ops = {
++	.is_visible = echub_hwmon_is_visible,
++	.read = echub_hwmon_read,
++	.read_string = echub_hwmon_read_string,
++};
++
++static const struct hwmon_chip_info echub_chip_info = {
++	.ops = &echub_hwmon_ops,
++	.info = echub_hwmon_info,
++};
++
++static int charlotte_echub_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct charlotte_echub *ec;
++	struct device *hwmon_dev;
++	struct rtc_time tm;
++	u8 fan_buf[5] = { };
++	int ret;
++
++	ec = devm_kzalloc(dev, sizeof(*ec), GFP_KERNEL);
++	if (!ec)
++		return -ENOMEM;
++
++	ec->client = client;
++	mutex_init(&ec->lock);
++	i2c_set_clientdata(client, ec);
++
++	ec->rtc = devm_rtc_allocate_device(dev);
++	if (!IS_ERR(ec->rtc)) {
++		ec->rtc->ops = &echub_rtc_ops;
++		ret = devm_rtc_register_device(ec->rtc);
++		if (ret)
++			dev_warn(dev, "EC RTC register failed: %d\n", ret);
++		else if (!echub_rtc_read_time(dev, &tm))
++			dev_info(dev, "EC RTC time: %ptR\n", &tm);
++	}
++
++	hwmon_dev = devm_hwmon_device_register_with_info(dev, "charlotte_ec",
++							 ec, &echub_chip_info,
++							 NULL);
++	if (IS_ERR(hwmon_dev))
++		dev_warn(dev, "EC hwmon register failed: %ld\n",
++			 PTR_ERR(hwmon_dev));
++
++	if (!echub_read_reg(ec, ECHUB_CMD_FAN_SPEED, 0x0, fan_buf, sizeof(fan_buf)))
++		dev_info(dev, "EC fan0 speed: %u RPM\n",
++			 ((u16)fan_buf[3] << 8) | fan_buf[2]);
++	else
++		dev_info(dev, "EC hub probed at %#x (fan telemetry optional)\n",
++			 client->addr);
++
++	return 0;
++}
++
++static const struct of_device_id charlotte_echub_of_match[] = {
++	{ .compatible = "huawei,charlotte-echub" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, charlotte_echub_of_match);
++
++static const struct i2c_device_id charlotte_echub_id[] = {
++	{ "charlotte-echub" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, charlotte_echub_id);
++
++static struct i2c_driver charlotte_echub_driver = {
++	.driver = {
++		.name = "charlotte-echub",
++		.of_match_table = charlotte_echub_of_match,
++	},
++	.probe = charlotte_echub_probe,
++	.id_table = charlotte_echub_id,
++};
++module_i2c_driver(charlotte_echub_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Huawei QingYun W515x Embedded Controller (echub) driver");
+diff --git a/drivers/thermal/Kconfig b/drivers/thermal/Kconfig
+index a09c188b9..be6ec701c 100644
+--- a/drivers/thermal/Kconfig
++++ b/drivers/thermal/Kconfig
+@@ -517,4 +517,11 @@ config LOONGSON2_THERMAL
+ 	  is higher than the high temperature threshold or lower than the low
+ 	  temperature threshold, the interrupt will occur.
+ 
++config CHARLOTTE_TSENS
++	tristate "HiSilicon Kirin 9000C on-die FF-A thermal sensor"
++	depends on ARM64 && OF && CHARLOTTE_FFA
++	help
++	  Support for Kirin 9000C ("charlotte") on-die CPU/GPU/NPU thermal
++	  zones read via FF-A SP 0x8004.
++
+ endif
+diff --git a/drivers/thermal/Makefile b/drivers/thermal/Makefile
+index d7718978d..4ed49da81 100644
+--- a/drivers/thermal/Makefile
++++ b/drivers/thermal/Makefile
+@@ -67,4 +67,5 @@ obj-$(CONFIG_AMLOGIC_THERMAL)     += amlogic_thermal.o
+ obj-$(CONFIG_SPRD_THERMAL)	+= sprd_thermal.o
+ obj-$(CONFIG_KHADAS_MCU_FAN_THERMAL)	+= khadas_mcu_fan.o
+ obj-$(CONFIG_LOONGSON2_THERMAL)	+= loongson2_thermal.o
++obj-$(CONFIG_CHARLOTTE_TSENS)	+= charlotte-tsens.o
+ obj-$(CONFIG_THERMAL_CORE_TESTING)	+= testing/
+diff --git a/drivers/thermal/charlotte-tsens.c b/drivers/thermal/charlotte-tsens.c
+new file mode 100644
+index 000000000..22ca7934b
+--- /dev/null
++++ b/drivers/thermal/charlotte-tsens.c
+@@ -0,0 +1,163 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * HiSilicon Kirin 9000C ("charlotte") on-die Tsense thermal driver.
++ *
++ * Reads per-sensor raw ADC codes via FF-A SP 0x8004 (FID 0xc5009900) and
++ * converts them using the platform calibration constants from W515x DT:
++ *   adc_start = 0x1a8 (424), adc_end = 0x2cf (719), delta = 5,
++ *   range = [-40 C, +125 C].
++ */
++
++#include <linux/device.h>
++#include <linux/err.h>
++#include <linux/firmware/charlotte-ffa.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/platform_device.h>
++#include <linux/slab.h>
++#include <linux/thermal.h>
++
++#define TSENS_TEMP_START_C	(-40)
++#define TSENS_TEMP_END_C	125
++#define TSENS_DEFAULT_ADC_START	0x1a8U
++#define TSENS_DEFAULT_ADC_END	0x2cfU
++#define TSENS_DEFAULT_ADC_DELTA	5U
++
++struct charlotte_tsens_chan {
++	const char *name;
++	u32 reg_no;
++};
++
++static const struct charlotte_tsens_chan charlotte_tsens_chans[] = {
++	{ "cluster0", 0 },
++	{ "cluster1", 1 },
++	{ "cluster2", 2 },
++	{ "gpu",      3 },
++	{ "modem",    4 },
++	{ "npu",      5 },
++	{ "peri",     6 },
++};
++
++struct charlotte_tsens;
++
++struct charlotte_tsens_sensor {
++	struct charlotte_tsens *parent;
++	struct thermal_zone_device *tz;
++	const char *name;
++	u32 reg_no;
++};
++
++struct charlotte_tsens {
++	struct device *dev;
++	u32 adc_start;
++	u32 adc_end;
++	u32 adc_delta;
++	struct charlotte_tsens_sensor sensors[ARRAY_SIZE(charlotte_tsens_chans)];
++};
++
++static int charlotte_tsens_get_temp(struct thermal_zone_device *tz, int *temp)
++{
++	struct charlotte_tsens_sensor *s = thermal_zone_device_priv(tz);
++	struct charlotte_tsens *ts = s->parent;
++	struct charlotte_ffa_data resp = { };
++	int adc, degc, ret;
++
++	ret = charlotte_ffa_call(CHARLOTTE_FID_TSENS_READ, s->reg_no, 0, 0, 0, &resp);
++	if (ret)
++		return ret;
++
++	adc = (int)resp.data1;
++	if (adc < (int)ts->adc_start || adc > (int)ts->adc_end ||
++	    ts->adc_end <= ts->adc_start)
++		return -ERANGE;
++
++	degc = ((adc - (int)ts->adc_start) *
++		(TSENS_TEMP_END_C - TSENS_TEMP_START_C)) /
++		(int)(ts->adc_end - ts->adc_start) -
++		(int)ts->adc_delta + TSENS_TEMP_START_C;
++
++	*temp = degc * 1000;
++	return 0;
++}
++
++static const struct thermal_zone_device_ops charlotte_tsens_ops = {
++	.get_temp = charlotte_tsens_get_temp,
++};
++
++static int charlotte_tsens_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct charlotte_tsens *ts;
++	int i, registered = 0;
++
++	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
++	if (!ts)
++		return -ENOMEM;
++
++	ts->dev = dev;
++	ts->adc_start = TSENS_DEFAULT_ADC_START;
++	ts->adc_end = TSENS_DEFAULT_ADC_END;
++	ts->adc_delta = TSENS_DEFAULT_ADC_DELTA;
++	of_property_read_u32(dev->of_node, "hisilicon,adc-start", &ts->adc_start);
++	of_property_read_u32(dev->of_node, "hisilicon,adc-end", &ts->adc_end);
++	of_property_read_u32(dev->of_node, "hisilicon,adc-delta", &ts->adc_delta);
++
++	for (i = 0; i < ARRAY_SIZE(charlotte_tsens_chans); i++) {
++		struct charlotte_tsens_sensor *s = &ts->sensors[i];
++		int temp = 0;
++
++		s->parent = ts;
++		s->name = charlotte_tsens_chans[i].name;
++		s->reg_no = charlotte_tsens_chans[i].reg_no;
++
++		s->tz = thermal_zone_device_register_with_trips(s->name, NULL, 0,
++								s, &charlotte_tsens_ops,
++								NULL, 0, 0);
++		if (IS_ERR(s->tz)) {
++			dev_warn(dev, "failed to register thermal zone %s: %ld\n",
++				 s->name, PTR_ERR(s->tz));
++			s->tz = NULL;
++			continue;
++		}
++		thermal_zone_device_enable(s->tz);
++		registered++;
++
++		if (!charlotte_tsens_get_temp(s->tz, &temp))
++			dev_info(dev, "sensor %-8s = %d.%d C\n",
++				 s->name, temp / 1000, abs(temp % 1000) / 100);
++	}
++
++	platform_set_drvdata(pdev, ts);
++	dev_info(dev, "registered %d on-die thermal zones via FF-A\n", registered);
++	return 0;
++}
++
++static void charlotte_tsens_remove(struct platform_device *pdev)
++{
++	struct charlotte_tsens *ts = platform_get_drvdata(pdev);
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(charlotte_tsens_chans); i++) {
++		if (ts->sensors[i].tz)
++			thermal_zone_device_unregister(ts->sensors[i].tz);
++	}
++}
++
++static const struct of_device_id charlotte_tsens_of_match[] = {
++	{ .compatible = "hisilicon,charlotte-tsens" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, charlotte_tsens_of_match);
++
++static struct platform_driver charlotte_tsens_driver = {
++	.probe = charlotte_tsens_probe,
++	.remove = charlotte_tsens_remove,
++	.driver = {
++		.name = "charlotte-tsens",
++		.of_match_table = charlotte_tsens_of_match,
++	},
++};
++module_platform_driver(charlotte_tsens_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("HiSilicon Kirin 9000C on-die FF-A thermal sensor driver");
+-- 
+2.56.1
+
