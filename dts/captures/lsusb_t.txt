@@ -1,0 +1,12 @@
+/:  Bus 001.Port 001: Dev 001, Class=root_hub, Driver=xhci-hcd/1p, 480M
+    |__ Port 001: Dev 002, If 0, Class=Hub, Driver=hub/4p, 480M
+        |__ Port 002: Dev 003, If 0, Class=Hub, Driver=hub/4p, 480M
+            |__ Port 001: Dev 005, If 0, Class=Human Interface Device, Driver=usbhid, 1.5M
+            |__ Port 001: Dev 005, If 1, Class=Human Interface Device, Driver=usbhid, 1.5M
+            |__ Port 002: Dev 006, If 0, Class=Human Interface Device, Driver=usbhid, 1.5M
+        |__ Port 004: Dev 004, If 0, Class=Hub, Driver=hub/4p, 480M
+/:  Bus 002.Port 001: Dev 001, Class=root_hub, Driver=xhci-hcd/1p, 10000M
+    |__ Port 001: Dev 002, If 0, Class=Hub, Driver=hub/4p, 5000M
+        |__ Port 001: Dev 005, If 0, Class=Vendor Specific Class, Driver=r8152, 5000M
+        |__ Port 002: Dev 003, If 0, Class=Hub, Driver=hub/4p, 5000M
+        |__ Port 004: Dev 004, If 0, Class=Hub, Driver=hub/4p, 5000M

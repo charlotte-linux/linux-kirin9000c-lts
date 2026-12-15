@@ -1,0 +1,29 @@
+# Out-of-tree kernel source & build artifacts (never commit)
+build/
+out/
+work/
+tarballs/
+
+# Compiled binaries & kernel images
+*.o
+*.ko
+*.a
+*.so
+*.dtb
+*.dtbo
+*.img
+*.tar.*
+Image
+Image.gz
+vmlinux
+vmlinuz-*
+initramfs-*
+System.map*
+
+# Editor / OS clutter
+*.swp
+*.swo
+*~
+.DS_Store
+__pycache__/
+*.pyc
