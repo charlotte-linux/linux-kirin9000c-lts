@@ -8,7 +8,7 @@ OUT_DIR="${4:?}"
 JOBS="${5:-$(nproc)}"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LOCALVER="-charlotte-w515x"
+LOCALVER=""
 
 if [[ ! -d "$SRC_DIR" ]]; then
     echo "[build] ERROR: Source tree $SRC_DIR not found. Run: make prepare TRACK=${TRACK}" >&2

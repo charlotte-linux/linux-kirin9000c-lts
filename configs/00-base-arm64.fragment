@@ -2,11 +2,17 @@
 # Shared across Linux 6.18 LTS and Linux 7.3+ tracks
 
 # Fast, clean native builds (no multi-GB debug symbols or Rust)
+CONFIG_LOCALVERSION="-charlotte-w515x"
 # CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_DEBUG_INFO is not set
 CONFIG_DEBUG_INFO_NONE=y
 # CONFIG_RUST is not set
 # CONFIG_MODULE_COMPRESS is not set
+
+# 39-bit ARM64 VA matches stock 5.10 and Maleoon 910 GPU MMU/UMD SAMEVA (<512 GiB)
+CONFIG_ARM64_VA_BITS_39=y
+# CONFIG_ARM64_VA_BITS_48 is not set
+# CONFIG_ARM64_VA_BITS_52 is not set
 
 # Preemption & timers (desktop responsiveness)
 CONFIG_HZ_250=y
