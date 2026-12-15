@@ -602,9 +602,10 @@ static ssize_t probe_stage_store(struct device *dev,
 			}
 			dpu->irq_requested = true;
 		}
-		charlotte_dpu_enable_vblank(&dpu->crtc);
-		msleep(100);
-		charlotte_dpu_disable_vblank(&dpu->crtc);
+		if (drm_crtc_vblank_get(&dpu->crtc) == 0) {
+			msleep(100);
+			drm_crtc_vblank_put(&dpu->crtc);
+		}
 		dpu->probed_mask |= BIT(4);
 		dev_info(dev, "probe irq OK: dsi_irq=%d vsync_100ms=%lld\n",
 			 dpu->dsi_irq,

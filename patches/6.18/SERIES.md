@@ -35,6 +35,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0028` | `pci: charlotte: wait for Gen3 link stabilization in clt_start_link` | Local (Phase 1) |
 | `0029` | `drm/charlotte: enable fbdev DMA ops, Scene 0 snapshot, and live 60Hz VSYNC IRQ` | Local (Phase 2B) |
 | `0030` | `arm64: dts: hisilicon: charlotte-w515x: add Maleoon 910 GPU (hvgr@e9fc0000) node` | Local (Phase 3) |
+| `0031` | `drm/charlotte: use drm_crtc_vblank_get/put in probe_stage to preserve vblank refcount` | Local (Phase 2B) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
