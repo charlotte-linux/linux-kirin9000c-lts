@@ -2,14 +2,14 @@ SHELL := /bin/bash
 
 TRACK ?= 6.18
 KERNEL_6_18_VER ?= 6.18.68
-KERNEL_7_3_VER  ?= 7.3.9
+KERNEL_7_4_VER  ?= 7.4.0
 
 ifeq ($(TRACK),6.18)
   KERNEL_VER := $(KERNEL_6_18_VER)
-else ifeq ($(TRACK),7.3)
-  KERNEL_VER := $(KERNEL_7_3_VER)
+else ifeq ($(TRACK),7.4)
+  KERNEL_VER := $(KERNEL_7_4_VER)
 else
-  $(error Unsupported TRACK=$(TRACK). Use TRACK=6.18 or TRACK=7.3)
+  $(error Unsupported TRACK=$(TRACK). Use TRACK=6.18 or TRACK=7.4)
 endif
 
 TARBALL_DIR ?= $(abspath ../tarballs)
@@ -21,20 +21,20 @@ JOBS        ?= $(shell nproc)
 
 export TRACK KERNEL_VER TARBALL_DIR BUILD_ROOT SRC_DIR OBJ_DIR OUT_DIR JOBS
 
-.PHONY: help check-deps fetch prepare build install-test arm-oneshot collect-log clean
+.PHONY: help check-deps fetch prepare build clean
 
 help:
-	@echo "kirin9000c-mainline engineering Makefile"
+	@echo "linux-kirin9000c-lts — Pure Linux LTS Kernel Engineering Tree"
 	@echo ""
 	@echo "Targets:"
-	@echo "  make check-deps                  Check host toolchain & boot utilities"
-	@echo "  make fetch        [TRACK=6.18|7.3] Download upstream kernel tarball"
-	@echo "  make prepare      [TRACK=6.18|7.3] Unpack source, apply patches/$(TRACK)/, sync drivers/dts"
-	@echo "  make build        [TRACK=6.18|7.3] Merge configs and build Image, charlotte-w515x.dtb, modules"
-	@echo "  make install-test [TRACK=6.18|7.3] Install test kernel & GRUB one-shot harness (unarmed)"
-	@echo "  make arm-oneshot  [TRACK=6.18|7.3] Install & arm ONE-SHOT test boot via FAT32 grubenv"
-	@echo "  make collect-log                 Inspect /var/log/kirin-mainline/ & pstore/ramoops"
-	@echo "  make clean        [TRACK=6.18|7.3] Remove build object dir for TRACK"
+	@echo "  make check-deps                  Check host build toolchain"
+	@echo "  make fetch        [TRACK=6.18]   Download upstream kernel tarball"
+	@echo "  make prepare      [TRACK=6.18]   Unpack source, apply patches/$(TRACK)/, sync drivers/dts"
+	@echo "  make build        [TRACK=6.18]   Merge configs and build Image, charlotte-w515x.dtb, modules"
+	@echo "  make clean        [TRACK=6.18]   Remove build object & output dirs for TRACK"
+	@echo ""
+	@echo "Deployment & one-shot boot testing live in the standalone companion repo:"
+	@echo "  ../kirin9000c-boot-harness (make arm KERNEL_OUT=$(OUT_DIR))"
 	@echo ""
 	@echo "Current: TRACK=$(TRACK) KERNEL_VER=$(KERNEL_VER) JOBS=$(JOBS)"
 
@@ -49,15 +49,6 @@ prepare: fetch
 
 build:
 	@./scripts/build-kernel.sh "$(TRACK)" "$(SRC_DIR)" "$(OBJ_DIR)" "$(OUT_DIR)" "$(JOBS)"
-
-install-test:
-	@sudo ./scripts/install-oneshot.sh "$(TRACK)"
-
-arm-oneshot:
-	@sudo ./scripts/install-oneshot.sh "$(TRACK)" --arm
-
-collect-log:
-	@./scripts/collect-bootlog.sh
 
 clean:
 	rm -rf "$(OBJ_DIR)" "$(OUT_DIR)"
