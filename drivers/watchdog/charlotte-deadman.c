@@ -22,7 +22,9 @@
 #include <linux/kobject.h>
 #include <linux/module.h>
 #include <linux/moduleparam.h>
+#include <linux/panic.h>
 #include <linux/reboot.h>
+#include <linux/sched/debug.h>
 #include <linux/spinlock.h>
 #include <linux/sysfs.h>
 #include <linux/workqueue.h>
@@ -82,8 +84,11 @@ __setup("charlotte_soft_reboot=", charlotte_soft_reboot_param);
 
 static void soft_reboot_work_fn(struct work_struct *work)
 {
-	pr_emerg("soft_reboot timer expired -> triggering PSCI warm restart (preserves ramoops)\n");
-	kernel_restart(NULL);
+	pr_emerg("soft_reboot timer expired -> dumping D-state tasks & panic warm restart\n");
+	show_state_filter(TASK_UNINTERRUPTIBLE);
+	if (panic_timeout == 0)
+		panic_timeout = 2;
+	panic("charlotte-deadman: soft_reboot timer expired");
 }
 static DECLARE_DELAYED_WORK(soft_reboot_work, soft_reboot_work_fn);
 static bool soft_reboot_armed;
