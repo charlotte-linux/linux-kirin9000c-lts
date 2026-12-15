@@ -1,0 +1,56 @@
+From b6fcd67ec1388463d09d9a11e894c98a95b56b42 Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 14:38:29 +0800
+Subject: [PATCH 28/29] pci: charlotte: wait for Gen3 link stabilization in
+ clt_start_link
+
+---
+ drivers/pci/controller/dwc/pcie-charlotte.c | 25 ++++++++++++++++++++-
+ 1 file changed, 24 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
+index c731dcf87..12f8bf59a 100644
+--- a/drivers/pci/controller/dwc/pcie-charlotte.c
++++ b/drivers/pci/controller/dwc/pcie-charlotte.c
+@@ -646,6 +646,7 @@ static int clt_start_link(struct dw_pcie *pci)
+ {
+ 	struct clt_pcie *c = container_of(pci, struct clt_pcie, pci);
+ 	u32 val = clt_apb_read(c, APB_CTRL7);
++	int i, stable = 0;
+ 
+ 	clt_prog_dma_windows(pci);
+ 	c->link_started = true;
+@@ -653,7 +654,29 @@ static int clt_start_link(struct dw_pcie *pci)
+ 	val |= PCIE_LTSSM_ENABLE_BIT;
+ 	clt_apb_write(c, APB_CTRL7, val);
+ 
+-	dev_info(pci->dev, "start_link armed: link=%d state4=%#x ib=%u ob=%u\n",
++	/*
++	 * Wait for initial link-up and then let Gen1 -> Gen3 speed
++	 * renegotiation settle before returning to pci_host_probe();
++	 * ASM1064 briefly drops link_up during Gen3 equalization right
++	 * after initial Gen1 lock.
++	 */
++	for (i = 0; i < 100; i++) {
++		if (clt_link_up(pci))
++			break;
++		msleep(10);
++	}
++	msleep(200);
++	for (i = 0; i < 80; i++) {
++		if (clt_link_up(pci)) {
++			if (++stable >= 5)
++				break;
++		} else {
++			stable = 0;
++		}
++		msleep(10);
++	}
++
++	dev_info(pci->dev, "start_link done: link=%d state4=%#x ib=%u ob=%u\n",
+ 		 clt_link_up(pci), clt_apb_read(c, APB_STATE4),
+ 		 pci->num_ib_windows, pci->num_ob_windows);
+ 	return 0;
+-- 
+2.56.1
+
