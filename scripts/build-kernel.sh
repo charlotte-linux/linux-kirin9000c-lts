@@ -17,16 +17,20 @@ fi
 
 mkdir -p "$OBJ_DIR" "$OUT_DIR"
 
-echo "[build] Generating base arm64 defconfig in $OBJ_DIR ..."
-make -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 defconfig
+if [[ ! -f "$OBJ_DIR/.config" || "${RECONFIG:-0}" == "1" ]]; then
+    echo "[build] Generating base arm64 defconfig in $OBJ_DIR ..."
+    make -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 defconfig
 
-shopt -s nullglob
-frags=("${REPO_ROOT}/configs"/[0-9][0-9]-*.fragment)
-if [[ ${#frags[@]} -gt 0 ]]; then
-    echo "[build] Merging ${#frags[@]} config fragments:"
-    printf "  - %s\n" "${frags[@]}"
-    ARCH=arm64 "$SRC_DIR/scripts/kconfig/merge_config.sh" -m -O "$OBJ_DIR" "$OBJ_DIR/.config" "${frags[@]}"
-    make -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 olddefconfig
+    shopt -s nullglob
+    frags=("${REPO_ROOT}/configs"/[0-9][0-9]-*.fragment)
+    if [[ ${#frags[@]} -gt 0 ]]; then
+        echo "[build] Merging ${#frags[@]} config fragments:"
+        printf "  - %s\n" "${frags[@]}"
+        ARCH=arm64 "$SRC_DIR/scripts/kconfig/merge_config.sh" -m -O "$OBJ_DIR" "$OBJ_DIR/.config" "${frags[@]}"
+        make -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 olddefconfig
+    fi
+else
+    echo "[build] Reusing existing $OBJ_DIR/.config (set RECONFIG=1 to regenerate)"
 fi
 
 echo "[build] Building Image, hisilicon/charlotte-w515x.dtb, and modules (-j${JOBS}) ..."

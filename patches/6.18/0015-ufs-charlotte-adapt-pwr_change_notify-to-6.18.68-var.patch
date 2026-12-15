@@ -1,0 +1,46 @@
+From 7e284058ddd19668626e73a52622718f225268fc Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 10:11:39 +0800
+Subject: [PATCH] ufs: charlotte: adapt pwr_change_notify to 6.18.68
+ variant_ops API
+
+---
+ drivers/ufs/host/ufs-charlotte.c | 8 +++-----
+ 1 file changed, 3 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-charlotte.c b/drivers/ufs/host/ufs-charlotte.c
+index 75187daa8..a66016f36 100644
+--- a/drivers/ufs/host/ufs-charlotte.c
++++ b/drivers/ufs/host/ufs-charlotte.c
+@@ -63,7 +63,9 @@
+ 
+ /* Attributes used by the pre-link sequence */
+ #define DME_PWR_BUSY			0x8
++#ifndef PA_GRANULARITY
+ #define PA_GRANULARITY		0x15aa	/* PA_TActivate sibling */
++#endif
+ #define DME_MPHYCFGUPDT		0xD014
+ #define DME_MPHYCFGUPDT_EN	BIT(0)
+ #define MPHY_INIT		0xD6
+@@ -688,17 +690,13 @@ static int charlotte_hufs_dme_set(struct ufs_hba *hba, u32 attr_sel, u32 val)
+  */
+ static int charlotte_hufs_pwr_change_notify(struct ufs_hba *hba,
+ 		enum ufs_notify_change_status status,
+-		const struct ufs_pa_layer_attr *desired,
+ 		struct ufs_pa_layer_attr *final)
+ {
+ 	struct charlotte_hufs_host *host = hba->priv;
+ 	u32 val = 0;
+ 
+-	if (status == PRE_CHANGE) {
+-		if (desired && final)
+-			*final = *desired;
++	if (status == PRE_CHANGE)
+ 		return 0;
+-	}
+ 
+ 	/* POST_CHANGE: re-apply PA_TActivate / PA_GRANULARITY for the gear */
+ 	charlotte_hufs_phy_post_link(hba, host);
+-- 
+2.56.1
+

@@ -19,6 +19,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0012` | `usb: dwc3: of-simple: add charlotte compatible` | GXDE-OS `0021` |
 | `0013` | `arm64: dts: hisilicon: add HUAWEI QingYun W515x-B016 (charlotte) board` | Local (Phase 0) |
 | `0014` | `watchdog: add HiSilicon Kirin 9000C WDT V500 deadman driver` | Local (Phase 0) |
+| `0015` | `ufs: charlotte: adapt pwr_change_notify to 6.18.68 variant_ops API` | Local (Phase 0) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)

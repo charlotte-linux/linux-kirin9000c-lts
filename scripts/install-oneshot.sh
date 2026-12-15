@@ -41,10 +41,9 @@ rm -rf "/lib/modules/${KREL}"
 cp -a "$MOD_SRC" "/lib/modules/${KREL}"
 depmod -a "$KREL"
 
-echo "[install] Generating minimal dracut initramfs for ${KREL} ..."
+echo "[install] Generating dracut initramfs for ${KREL} ..."
 dracut --force --kver "$KREL" \
     --no-hostonly-cmdline \
-    --add-drivers "btrfs zstd_compress zstd_decompress" \
     "/boot/kirin-mainline/initramfs-${KREL}.img"
 ln -sf "initramfs-${KREL}.img" /boot/kirin-mainline/initramfs-test.img
 

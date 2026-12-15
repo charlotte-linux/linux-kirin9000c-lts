@@ -1,6 +1,6 @@
 [Unit]
 Description=Kirin 9000C Mainline Headless Boot Diagnostics & Auto-Return
-ConditionKernelVersion=*-charlotte-w515x
+ConditionKernelVersion=*-charlotte-w515x*
 After=local-fs.target network-online.target sshd.service
 Wants=network-online.target
 
