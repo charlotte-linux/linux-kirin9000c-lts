@@ -1,0 +1,166 @@
+From a59d578977ee6ee7bc083fb3e9cc7d2e3398f1ec Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 13:57:11 +0800
+Subject: [PATCH 24/26] watchdog: charlotte-deadman: add PSCI warm soft_reboot
+ beacon
+
+---
+ drivers/watchdog/charlotte-deadman.c | 101 +++++++++++++++++++++++++--
+ 1 file changed, 94 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/watchdog/charlotte-deadman.c b/drivers/watchdog/charlotte-deadman.c
+index 674d3b8d3..5191a7a2d 100644
+--- a/drivers/watchdog/charlotte-deadman.c
++++ b/drivers/watchdog/charlotte-deadman.c
+@@ -17,12 +17,15 @@
+ 
+ #include <linux/init.h>
+ #include <linux/io.h>
++#include <linux/jiffies.h>
+ #include <linux/kernel.h>
+ #include <linux/kobject.h>
+ #include <linux/module.h>
+ #include <linux/moduleparam.h>
++#include <linux/reboot.h>
+ #include <linux/spinlock.h>
+ #include <linux/sysfs.h>
++#include <linux/workqueue.h>
+ 
+ #define CHARLOTTE_CRG_BASE	0xffb85000UL
+ #define CRG_PEREN2		0x020
+@@ -54,6 +57,9 @@
+ static unsigned int deadman_sec;
+ module_param_named(timeout, deadman_sec, uint, 0444);
+ 
++static unsigned int soft_reboot_sec;
++module_param_named(soft_reboot, soft_reboot_sec, uint, 0444);
++
+ static int __init charlotte_deadman_param(char *str)
+ {
+ 	unsigned int val;
+@@ -64,6 +70,25 @@ static int __init charlotte_deadman_param(char *str)
+ }
+ __setup("charlotte_deadman=", charlotte_deadman_param);
+ 
++static int __init charlotte_soft_reboot_param(char *str)
++{
++	unsigned int val;
++
++	if (kstrtouint(str, 0, &val) == 0)
++		soft_reboot_sec = val;
++	return 1;
++}
++__setup("charlotte_soft_reboot=", charlotte_soft_reboot_param);
++
++static void soft_reboot_work_fn(struct work_struct *work)
++{
++	pr_emerg("soft_reboot timer expired -> triggering PSCI warm restart (preserves ramoops)\n");
++	kernel_restart(NULL);
++}
++static DECLARE_DELAYED_WORK(soft_reboot_work, soft_reboot_work_fn);
++static bool soft_reboot_armed;
++static unsigned long soft_reboot_deadline;
++
+ static void __iomem *wdt_base;
+ static DEFINE_SPINLOCK(wdt_lock);
+ static u32 armed_rst_ticks;
+@@ -173,14 +198,82 @@ static ssize_t timeout_store(struct kobject *kobj, struct kobj_attribute *attr,
+ 
+ static struct kobj_attribute timeout_attr = __ATTR_RW(timeout);
+ 
++static ssize_t soft_reboot_show(struct kobject *kobj,
++				struct kobj_attribute *attr, char *buf)
++{
++	unsigned long now = jiffies;
++	unsigned int rem = 0;
++
++	if (soft_reboot_armed && time_before(now, soft_reboot_deadline))
++		rem = jiffies_to_msecs(soft_reboot_deadline - now) / 1000U;
++
++	return sysfs_emit(buf, "%u\n", rem);
++}
++
++static ssize_t soft_reboot_store(struct kobject *kobj,
++				 struct kobj_attribute *attr,
++				 const char *buf, size_t count)
++{
++	unsigned int val;
++
++	if (kstrtouint(buf, 0, &val))
++		return -EINVAL;
++	if (val != 0 && (val < 10 || val > 3600))
++		return -EINVAL;
++
++	if (val == 0) {
++		cancel_delayed_work_sync(&soft_reboot_work);
++		soft_reboot_armed = false;
++		pr_info("soft_reboot beacon disarmed via sysfs\n");
++	} else {
++		soft_reboot_deadline = jiffies + msecs_to_jiffies(val * 1000U);
++		soft_reboot_armed = true;
++		mod_delayed_work(system_wq, &soft_reboot_work,
++				 msecs_to_jiffies(val * 1000U));
++		pr_info("soft_reboot beacon armed for %u s via sysfs\n", val);
++	}
++
++	return count;
++}
++
++static struct kobj_attribute soft_reboot_attr = __ATTR_RW(soft_reboot);
++
++static int __init charlotte_soft_reboot_init(void)
++{
++	if (soft_reboot_sec == 0)
++		return 0;
++
++	if (soft_reboot_sec < 10)
++		soft_reboot_sec = 10;
++	if (soft_reboot_sec > 3600)
++		soft_reboot_sec = 3600;
++
++	soft_reboot_deadline = jiffies + msecs_to_jiffies(soft_reboot_sec * 1000U);
++	soft_reboot_armed = true;
++	schedule_delayed_work(&soft_reboot_work,
++			      msecs_to_jiffies(soft_reboot_sec * 1000U));
++	pr_info("armed PSCI warm soft_reboot beacon for %u s\n",
++		soft_reboot_sec);
++	return 0;
++}
++device_initcall(charlotte_soft_reboot_init);
++
+ static int __init charlotte_deadman_init(void)
+ {
+ 	unsigned long flags;
+ 	struct kobject *kobj;
+ 	u32 wd_id, wd_en;
+ 
++	kobj = kobject_create_and_add("charlotte_deadman", kernel_kobj);
++	if (kobj) {
++		if (sysfs_create_file(kobj, &timeout_attr.attr))
++			pr_warn("failed to create sysfs timeout attribute\n");
++		if (sysfs_create_file(kobj, &soft_reboot_attr.attr))
++			pr_warn("failed to create sysfs soft_reboot attribute\n");
++	}
++
+ 	if (deadman_sec == 0) {
+-		pr_info("inactive (pass charlotte_deadman=<sec> to arm)\n");
++		pr_info("hardware WDT0 deadman inactive (pass charlotte_deadman=<sec> to arm)\n");
+ 		return 0;
+ 	}
+ 
+@@ -205,12 +298,6 @@ static int __init charlotte_deadman_init(void)
+ 	wdt_program_locked(deadman_sec);
+ 	spin_unlock_irqrestore(&wdt_lock, flags);
+ 
+-	kobj = kobject_create_and_add("charlotte_deadman", kernel_kobj);
+-	if (kobj) {
+-		if (sysfs_create_file(kobj, &timeout_attr.attr))
+-			pr_warn("failed to create sysfs timeout attribute\n");
+-	}
+-
+ 	return 0;
+ }
+ late_initcall(charlotte_deadman_init);
+-- 
+2.56.1
+

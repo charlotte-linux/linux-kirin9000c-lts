@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config DRM_HISI_CHARLOTTE
+	tristate "HiSilicon Kirin 9000C DPU v700 DRM/KMS support"
+	depends on DRM && ARM64 && OF
+	select DRM_KMS_HELPER
+	select DRM_GEM_DMA_HELPER
+	select DRM_CLIENT_SELECTION
+	help
+	  Atomic DRM/KMS driver ("hisi-dpu") for the HiSilicon Kirin 9000C
+	  DPU v700 display controller on QingYun W515x boards, providing
+	  onboard HDMI scanout, PRIME dma-buf sharing, and
+	  DRM_IOCTL_HISI_GEM_CREATE compatibility for Maleoon 910.

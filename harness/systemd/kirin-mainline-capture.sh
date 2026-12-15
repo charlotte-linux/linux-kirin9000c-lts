@@ -41,6 +41,33 @@ LOG="${LOG_DIR}/boot-${STAMP}-$(uname -r).log"
     ip -br addr 2>&1 || true
     echo "--- /dev/dri & /dev/hvgr* & /dev/fb* ---"
     ls -la /dev/dri /dev/hvgr* /dev/fb* 2>&1 || true
+    for c in /sys/class/drm/card*-*; do
+        [ -d "$c" ] && echo "$(basename "$c"): status=$(cat "$c/status" 2>/dev/null) modes=$(tr '\n' ' ' < "$c/modes" 2>/dev/null)"
+    done
+    if [[ -r /sys/devices/platform/e8800000.dpu/hw_state ]]; then
+        echo "--- hisi-dpu hw_state ---"
+        cat /sys/devices/platform/e8800000.dpu/hw_state 2>&1 || true
+    fi
+    if [[ -e /dev/dri/renderD128 ]] && command -v python3 >/dev/null 2>&1; then
+        echo "--- hisi-dpu GEM_CREATE & PRIME dma-buf test ---"
+        python3 - <<'PYEOF' 2>&1 || true
+import fcntl, os, struct
+fd = os.open("/dev/dri/renderD128", os.O_RDWR)
+# DRM_IOCTL_VERSION = 0xc0406400
+# DRM_IOCTL_HISI_GEM_CREATE = 0xc0106440 (u64 size, u32 flags, u32 handle)
+buf = bytearray(struct.pack("<QII", 1920 * 1080 * 4, 0, 0))
+fcntl.ioctl(fd, 0xc0106440, buf)
+size, flags, handle = struct.unpack("<QII", buf)
+# DRM_IOCTL_PRIME_HANDLE_TO_FD = 0xc00c642d (u32 handle, u32 flags, s32 fd)
+pbuf = bytearray(struct.pack("<IIi", handle, 0x2, -1))
+fcntl.ioctl(fd, 0xc00c642d, pbuf)
+_, _, dmabuf_fd = struct.unpack("<IIi", pbuf)
+print(f"HISI_GEM_CREATE ok: size={size} handle={handle} dmabuf_fd={dmabuf_fd}")
+if dmabuf_fd >= 0:
+    os.close(dmabuf_fd)
+os.close(fd)
+PYEOF
+    fi
     echo "--- /proc/asound/cards ---"
     cat /proc/asound/cards 2>&1 || true
     echo "--- thermal ---"

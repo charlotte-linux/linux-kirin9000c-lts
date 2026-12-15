@@ -160,6 +160,16 @@
 		hisilicon,adc-delta = <5>;
 	};
 
+	dpu: dpu@e8800000 {
+		compatible = "hisilicon,charlotte-dpu";
+		reg = <0x0 0xe8800000 0x0 0x100000>;
+		interrupts = <GIC_SPI 0x1e0 IRQ_TYPE_LEVEL_HIGH>;
+		media1-supply = <&reg_media1_subsys>;
+		vivobus-supply = <&reg_vivobus>;
+		dss-supply = <&reg_dsssubsys>;
+		status = "okay";
+	};
+
 	/* HiV500 GPIO banks (10 active banks on QingYun W515x) */
 	gpio0: gpio@ff802000 {
 		compatible = "hisilicon,hiv500-gpio";

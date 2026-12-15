@@ -1,0 +1,115 @@
+From 7f95ef661fcb28dd3a0d2f7de876746e7995514e Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 13:57:11 +0800
+Subject: [PATCH 25/26] pci: charlotte: force inbound iATU setup via link_up
+ and drop POR_N assert
+
+---
+ drivers/pci/controller/dwc/pcie-charlotte.c | 53 ++++++++++-----------
+ 1 file changed, 24 insertions(+), 29 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
+index 215c7f9b9..c731dcf87 100644
+--- a/drivers/pci/controller/dwc/pcie-charlotte.c
++++ b/drivers/pci/controller/dwc/pcie-charlotte.c
+@@ -156,6 +156,7 @@ struct clt_pcie {
+ 	struct gpio_desc *perst_gpiod;
+ 	u32 rc_id;
+ 	int perst_gpio;
++	bool link_started;
+ };
+ 
+ static inline u32 clt_apb_read(struct clt_pcie *c, u32 reg)
+@@ -397,10 +398,6 @@ static int clt_power_on(struct clt_pcie *c)
+ 	else
+ 		clt_clk_pcie0_on(c, CLK_PCIE0_PHY | CLK_PCIE0_SYS);
+ 
+-	/* Ensure clean RC reset state across warm reboots from 5.10/UEFI */
+-	writel(por_reset, c->crg + CRG_PERRSTEN0);
+-	udelay(10);
+-
+ 	/* 2. open the isolation cell between the controller and the NoC */
+ 	writel(c->rc_id ? SCTRL_PCIE1_ISO : SCTRL_PCIE0_ISO,
+ 	       c->sctrl + SCTRL_PCIE_ISO_DIS);
+@@ -427,7 +424,6 @@ static int clt_power_on(struct clt_pcie *c)
+ 	clt_apb_write(c, APB_CTRL22, val);
+ 
+ 	val = clt_apb_read(c, APB_CTRL7);
+-	val &= ~PCIE_LTSSM_ENABLE_BIT;
+ 	val |= CTRL7_AUX_PWR_DET;
+ 	clt_apb_write(c, APB_CTRL7, val);
+ 
+@@ -627,40 +623,38 @@ static void clt_prog_dma_windows(struct dw_pcie *pci)
+ 	}
+ }
+ 
++static bool clt_link_up(struct dw_pcie *pci)
++{
++	struct clt_pcie *c = container_of(pci, struct clt_pcie, pci);
++	u32 val;
++
++	/*
++	 * Force dw_pcie_host_init() to always invoke clt_start_link() after
++	 * dw_pcie_setup_rc() / dw_pcie_iatu_setup() so our 5 inbound iATU
++	 * DMA windows (including W515x 32-36 GiB high RAM) are programmed
++	 * even when UEFI/5.10 left the link already up across a warm reboot.
++	 */
++	if (!c->link_started)
++		return false;
++
++	val = dw_pcie_readl_dbi(pci, PCIE_PORT_DEBUG1);
++	return ((val & PCIE_PORT_DEBUG1_LINK_UP) &&
++		!(val & PCIE_PORT_DEBUG1_LINK_IN_TRAINING));
++}
++
+ static int clt_start_link(struct dw_pcie *pci)
+ {
+ 	struct clt_pcie *c = container_of(pci, struct clt_pcie, pci);
+ 	u32 val = clt_apb_read(c, APB_CTRL7);
+-	int i, stable = 0;
+ 
+ 	clt_prog_dma_windows(pci);
++	c->link_started = true;
+ 
+ 	val |= PCIE_LTSSM_ENABLE_BIT;
+ 	clt_apb_write(c, APB_CTRL7, val);
+ 
+-	/*
+-	 * Wait for link training and Gen1->Gen3 equalization/retrain to
+-	 * settle before returning to pci_host_probe(); ASM1064 briefly drops
+-	 * link_up during speed negotiation right after initial Gen1 lock.
+-	 */
+-	for (i = 0; i < 100; i++) {
+-		if (dw_pcie_link_up(pci))
+-			break;
+-		msleep(10);
+-	}
+-	msleep(150);
+-	for (i = 0; i < 50; i++) {
+-		if (dw_pcie_link_up(pci)) {
+-			if (++stable >= 5)
+-				break;
+-		} else {
+-			stable = 0;
+-		}
+-		msleep(10);
+-	}
+-
+-	dev_info(pci->dev, "start_link done: link=%d state4=%#x ib=%u ob=%u\n",
+-		 dw_pcie_link_up(pci), clt_apb_read(c, APB_STATE4),
++	dev_info(pci->dev, "start_link armed: link=%d state4=%#x ib=%u ob=%u\n",
++		 clt_link_up(pci), clt_apb_read(c, APB_STATE4),
+ 		 pci->num_ib_windows, pci->num_ob_windows);
+ 	return 0;
+ }
+@@ -672,6 +666,7 @@ static int clt_msi_init(struct dw_pcie_rp *pp)
+ }
+ 
+ static const struct dw_pcie_ops clt_pcie_ops = {
++	.link_up = clt_link_up,
+ 	.start_link = clt_start_link,
+ };
+ 
+-- 
+2.56.1
+
