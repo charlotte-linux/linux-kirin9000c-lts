@@ -108,6 +108,7 @@
 			ftrace-size = <0x0>;
 			pmsg-size = <0x20000>;
 			ecc-size = <0x0>;
+			dump-oops;
 		};
 	};
 };

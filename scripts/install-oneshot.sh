@@ -75,13 +75,13 @@ rm -f "$TMP_CFG"
 trap - EXIT
 
 if [[ "$ARM" == "--arm" ]]; then
-    grub2-editenv /boot/efi/EFI/kirin-mainline/grubenv set kirin_oneshot=kirin-mainline-test
+    grub2-editenv /boot/efi/EFI/kirin-mainline/grubenv set kirin_oneshot=kirin-mainline-test kirin_return=""
     echo "[install] ARMED ONE-SHOT BOOT -> kirin-mainline-test (${KREL})"
     echo "          Verify env:"
     grub2-editenv /boot/efi/EFI/kirin-mainline/grubenv list
-    echo "          Next reboot will boot ${KREL} ONCE, then auto-return to normal GRUB default."
+    echo "          Next reboot will boot ${KREL} ONCE, then auto-return to Fedora 45 (5.10)."
 else
-    grub2-editenv /boot/efi/EFI/kirin-mainline/grubenv set kirin_oneshot=""
+    grub2-editenv /boot/efi/EFI/kirin-mainline/grubenv set kirin_oneshot="" kirin_return=""
     echo "[install] Installed (NOT armed). To arm a single test boot:"
-    echo "          sudo grub2-editenv /boot/efi/EFI/kirin-mainline/grubenv set kirin_oneshot=kirin-mainline-test"
+    echo "          sudo grub2-editenv /boot/efi/EFI/kirin-mainline/grubenv set kirin_oneshot=kirin-mainline-test kirin_return=''"
 fi

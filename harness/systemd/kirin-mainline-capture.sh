@@ -54,26 +54,35 @@ LOG="${LOG_DIR}/boot-${STAMP}-$(uname -r).log"
 ln -sf "$(basename "$LOG")" "${LOG_DIR}/latest.log"
 sync
 
-# Extend deadman slightly while waiting for optional interactive SSH session
+# Extend deadman & soft_reboot beacon while waiting for optional interactive SSH session
 if [[ -w /sys/kernel/charlotte_deadman/timeout ]]; then
     echo 180 > /sys/kernel/charlotte_deadman/timeout || true
 fi
+if [[ -w /sys/kernel/charlotte_deadman/soft_reboot ]]; then
+    echo 150 > /sys/kernel/charlotte_deadman/soft_reboot || true
+fi
 
-echo "kirin-mainline-capture: saved ${LOG}; waiting 90s for /run/kirin-keep before auto-reboot..."
-for _ in $(seq 1 18); do
+echo "kirin-mainline-capture: saved ${LOG}; waiting 60s for /run/kirin-keep before auto-reboot..."
+for _ in $(seq 1 12); do
     if [[ -e /run/kirin-keep ]]; then
-        echo "kirin-mainline-capture: /run/kirin-keep detected — disarming deadman and staying up."
+        echo "kirin-mainline-capture: /run/kirin-keep detected — disarming deadman & soft_reboot and staying up."
         if [[ -w /sys/kernel/charlotte_deadman/timeout ]]; then
             echo 0 > /sys/kernel/charlotte_deadman/timeout || true
+        fi
+        if [[ -w /sys/kernel/charlotte_deadman/soft_reboot ]]; then
+            echo 0 > /sys/kernel/charlotte_deadman/soft_reboot || true
         fi
         exit 0
     fi
     sleep 5
 done
 
-echo "kirin-mainline-capture: auto-returning to stock 5.10 kernel..."
+echo "kirin-mainline-capture: auto-returning to stock 5.10 Fedora 45..."
 sync
 if [[ -w /sys/kernel/charlotte_deadman/timeout ]]; then
     echo 0 > /sys/kernel/charlotte_deadman/timeout || true
+fi
+if [[ -w /sys/kernel/charlotte_deadman/soft_reboot ]]; then
+    echo 0 > /sys/kernel/charlotte_deadman/soft_reboot || true
 fi
 systemctl reboot
