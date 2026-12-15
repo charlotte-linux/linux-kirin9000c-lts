@@ -1,6 +1,26 @@
 # Patch Series — Linux 6.18 LTS (`v6.18.68`)
 
-Phase 0 golden baseline for W515x-B016 headless bring-up & safety loop.
+Phase 0 golden baseline for **HUAWEI QingYun W515x-B016** (`SP1PANGUXM`) headless bring-up & safety loop.
 Applies cleanly via `git am` on top of upstream `v6.18.68`.
 
-*(Populated in Phase 0: core Charlotte board patches derived from `GXDE-OS/linux-mainline-hisi-9000c` minus discrete AMD Oland hacks, plus W515x DTS, `ramoops`, and `charlotte-deadman` `wdt_v500`.)*
+| # | Subject | Origin |
+| :--- | :--- | :--- |
+| `0001` | `arm64: dts: hisilicon: add QHW-100 (charlotte) board support` | GXDE-OS `0001` |
+| `0002` | `tty: serial: add uart_v500 serial console driver` | GXDE-OS `0002` |
+| `0003` | `ufs: core: add HUF S per-core queue support for charlotte` | GXDE-OS `0004` |
+| `0004` | `ufs: host: add ufshcd-charlotte variant driver` | GXDE-OS `0005` |
+| `0005` | `ufs: charlotte: negotiate HS-G4 through the private UniPro window` | GXDE-OS `0006` |
+| `0006` | `pci: dwc: add charlotte PCIe host support` | GXDE-OS `0007` |
+| `0007` | `arm64: dts: charlotte: enable PCIe1 with a 64-bit BAR window` | GXDE-OS `0008` |
+| `0008` | `pci: dwc: charlotte: release PCIe1 through the platdrv FF-A partition` | GXDE-OS `0009` |
+| `0009` | `cpufreq: charlotte: add hw_vote based CPUFreq support` | GXDE-OS `0017` |
+| `0010` | `arm64: dts: charlotte: split the PCIe1 windows` | GXDE-OS `0018` |
+| `0011` | `pci: dwc: charlotte: fix inbound windows and bar0` | GXDE-OS `0020` |
+| `0012` | `usb: dwc3: of-simple: add charlotte compatible` | GXDE-OS `0021` |
+| `0013` | `arm64: dts: hisilicon: add HUAWEI QingYun W515x-B016 (charlotte) board` | Local (Phase 0) |
+| `0014` | `watchdog: add HiSilicon Kirin 9000C WDT V500 deadman driver` | Local (Phase 0) |
+
+Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
+- `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
+- `0010`–`0016`, `0019` (external AMD Oland PCIe1 dGPU workarounds)
+- `0022` (GXDE Debian `builddeb` packaging hook)

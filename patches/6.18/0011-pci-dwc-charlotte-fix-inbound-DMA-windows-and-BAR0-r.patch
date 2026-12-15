@@ -1,0 +1,197 @@
+From 708f8ab6057cfcd3e4c70698f7b476d825661733 Mon Sep 17 00:00:00 2001
+From: hisi-9000c buildbot <buildbot@localhost>
+Date: Sat, 5 Dec 2026 11:04:20 +0000
+Subject: [PATCH 11/14] pci: dwc: charlotte fix inbound DMA windows and BAR0
+ relocation
+
+Use the working tree's inbound iATU windows for 4-16 GiB, keep the BAR0 relocation and the iATU diagnostics that the board needs, and record the outbound/inbound ATU state for debugging.
+---
+ drivers/pci/controller/dwc/pcie-charlotte.c   | 12 +++--
+ .../pci/controller/dwc/pcie-designware-host.c | 54 +++++++++++++++++++
+ drivers/pci/controller/dwc/pcie-designware.c  | 54 +++++++++++++++++++
+ drivers/pci/controller/dwc/pcie-designware.h  |  2 +
+ 4 files changed, 117 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
+index 1d705747a..f5cca1ed4 100644
+--- a/drivers/pci/controller/dwc/pcie-charlotte.c
++++ b/drivers/pci/controller/dwc/pcie-charlotte.c
+@@ -675,11 +675,11 @@ static const struct {
+ 	u64 start;
+ 	u64 size;
+ } clt_dma_windows[] = {
+-	{ 0x0000000000ULL, 0x100000000ULL },	/* 0 - 4 GiB (low DRAM) */
+-	{ 0x1000000000ULL, 0x100000000ULL },	/* 4 - 8 GiB */
+-	{ 0x2000000000ULL, 0x100000000ULL },	/* 8 - 12 GiB */
+-	{ 0x3000000000ULL, 0x100000000ULL },	/* 12 - 16 GiB */
+-	{ 0x8000000000ULL, 0x020000000ULL },	/* 32 - 32.5 GiB */
++	{ 0x0000000000ULL, 0x100000000ULL },	/* 0 - 4 GiB */
++	{ 0x100000000ULL, 0x100000000ULL },	/* 4 - 8 GiB */
++	{ 0x200000000ULL, 0x100000000ULL },	/* 8 - 12 GiB */
++	{ 0x300000000ULL, 0x100000000ULL },	/* 12 - 16 GiB */
++	{ 0x8000000000ULL, 0x020000000ULL },	/* 512 - 520 GiB */
+ };
+ 
+ static void clt_prog_dma_windows(struct dw_pcie *pci)
+@@ -704,6 +704,8 @@ static int clt_start_link(struct dw_pcie *pci)
+ 	struct clt_pcie *c = container_of(pci, struct clt_pcie, pci);
+ 	u32 val = clt_apb_read(c, APB_CTRL7);
+ 
++	dev_info(pci->dev, "DIAG618 start_link called ib=%u ob=%u\n",
++		 pci->num_ib_windows, pci->num_ob_windows);
+ 	clt_prog_dma_windows(pci);
+ 
+ 	val |= PCIE_LTSSM_ENABLE_BIT;
+diff --git a/drivers/pci/controller/dwc/pcie-designware-host.c b/drivers/pci/controller/dwc/pcie-designware-host.c
+index 48e4a887b..eda90e828 100644
+--- a/drivers/pci/controller/dwc/pcie-designware-host.c
++++ b/drivers/pci/controller/dwc/pcie-designware-host.c
+@@ -565,6 +565,45 @@ static int dw_pcie_host_get_resources(struct dw_pcie_rp *pp)
+ 	return 0;
+ }
+ 
++struct dw_diag_notifier {
++	struct notifier_block nb;
++	struct dw_pcie_rp *pp;
++};
++
++static int dw_diag_notify(struct notifier_block *nb, unsigned long action,
++			  void *data)
++{
++	struct dw_diag_notifier *diag = container_of(nb, struct dw_diag_notifier, nb);
++	struct device *dev = data;
++	struct pci_dev *pdev = to_pci_dev(dev);
++
++	if (action != BUS_NOTIFY_BIND_DRIVER &&
++	    action != BUS_NOTIFY_BOUND_DRIVER &&
++	    action != BUS_NOTIFY_DRIVER_NOT_BOUND)
++		return NOTIFY_DONE;
++	if (pdev->vendor != PCI_VENDOR_ID_ATI ||
++	    pci_find_host_bridge(pdev->bus) != diag->pp->bridge)
++		return NOTIFY_DONE;
++	dev_info(dev, "DIAG618 bind notification=%lu\n", action);
++	if (action == BUS_NOTIFY_BIND_DRIVER && pdev->device == 0x6611) {
++		u32 bar0 = 0, bar1 = 0;
++
++		pci_write_config_dword(pdev, PCI_BASE_ADDRESS_0, 0x90000000);
++		pci_write_config_dword(pdev, PCI_BASE_ADDRESS_1, 0);
++		pci_read_config_dword(pdev, PCI_BASE_ADDRESS_0, &bar0);
++		pci_read_config_dword(pdev, PCI_BASE_ADDRESS_1, &bar1);
++		dev_info(dev, "DIAG618 BAR0 relocated=%#x/%#x\n", bar0, bar1);
++	}
++	return NOTIFY_DONE;
++}
++
++static void dw_diag_unregister(void *data)
++{
++	struct dw_diag_notifier *diag = data;
++
++	bus_unregister_notifier(&pci_bus_type, &diag->nb);
++}
++
+ int dw_pcie_host_init(struct dw_pcie_rp *pp)
+ {
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+@@ -667,6 +706,21 @@ int dw_pcie_host_init(struct dw_pcie_rp *pp)
+ 	/* Ignore errors, the link may come up later */
+ 	dw_pcie_wait_for_link(pci);
+ 
++	if (of_device_is_compatible(dev->of_node, "hisilicon,charlotte-pcie")) {
++		struct dw_diag_notifier *diag;
++
++		diag = devm_kzalloc(dev, sizeof(*diag), GFP_KERNEL);
++		if (diag) {
++			diag->pp = pp;
++			diag->nb.notifier_call = dw_diag_notify;
++			ret = bus_register_notifier(&pci_bus_type, &diag->nb);
++			if (!ret)
++				ret = devm_add_action_or_reset(dev, dw_diag_unregister, diag);
++			if (ret)
++				dev_warn(dev, "DIAG618 notifier failed: %d\n", ret);
++		}
++	}
++
+ 	ret = pci_host_probe(bridge);
+ 	if (ret)
+ 		goto err_stop_link;
+diff --git a/drivers/pci/controller/dwc/pcie-designware.c b/drivers/pci/controller/dwc/pcie-designware.c
+index f2e2dbae0..189a71783 100644
+--- a/drivers/pci/controller/dwc/pcie-designware.c
++++ b/drivers/pci/controller/dwc/pcie-designware.c
+@@ -600,6 +600,60 @@ static inline void dw_pcie_writel_atu_ib(struct dw_pcie *pci, u32 index, u32 reg
+ 	dw_pcie_writel_atu(pci, PCIE_ATU_REGION_DIR_IB, index, reg, val);
+ }
+ 
++void dw_pcie_diag_ib(struct dw_pcie *pci, const char *stage)
++{
++	u32 i;
++
++	dev_info(pci->dev, "DIAG618 %s: ib=%u ob=%u align=%#llx limit=%#llx\n",
++		 stage, pci->num_ib_windows, pci->num_ob_windows,
++		 (unsigned long long)pci->region_align,
++		 (unsigned long long)pci->region_limit);
++	for (i = 0; i < pci->num_ib_windows; i++) {
++		u32 c1 = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_REGION_CTRL1);
++		u32 c2 = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_REGION_CTRL2);
++		u32 bh = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_UPPER_BASE);
++		u32 bl = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_LOWER_BASE);
++		u32 lh = bh;
++		u32 ll = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_LIMIT);
++		u32 th = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_UPPER_TARGET);
++		u32 tl = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_LOWER_TARGET);
++
++		if (dw_pcie_ver_is_ge(pci, 460A))
++			lh = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_UPPER_LIMIT);
++		dev_info(pci->dev,
++			 "DIAG618 ib%u en=%u type=%#x ctrl1=%#x ctrl2=%#x base=%08x%08x limit=%08x%08x target=%08x%08x\n",
++			 i, !!(c2 & PCIE_ATU_ENABLE), c1 & 0x1f, c1, c2,
++			 bh, bl, lh, ll, th, tl);
++	}
++}
++EXPORT_SYMBOL_GPL(dw_pcie_diag_ib);
++
++void dw_pcie_diag_ob(struct dw_pcie *pci, const char *stage)
++{
++	u32 i;
++
++	dev_info(pci->dev, "DIAG618 %s: ob dump n=%u\n", stage,
++		 pci->num_ob_windows);
++	for (i = 0; i < pci->num_ob_windows; i++) {
++		u32 c1 = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_REGION_CTRL1);
++		u32 c2 = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_REGION_CTRL2);
++		u32 bh = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_UPPER_BASE);
++		u32 bl = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_LOWER_BASE);
++		u32 lh = bh;
++		u32 ll = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_LIMIT);
++		u32 th = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_UPPER_TARGET);
++		u32 tl = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_LOWER_TARGET);
++
++		if (dw_pcie_ver_is_ge(pci, 460A))
++			lh = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_UPPER_LIMIT);
++		dev_info(pci->dev,
++			 "DIAG618 ob%u en=%u type=%#x ctrl1=%#x ctrl2=%#x base=%08x%08x limit=%08x%08x target=%08x%08x\n",
++			 i, !!(c2 & PCIE_ATU_ENABLE), c1 & 0x1f, c1, c2,
++			 bh, bl, lh, ll, th, tl);
++	}
++}
++EXPORT_SYMBOL_GPL(dw_pcie_diag_ob);
++
+ int dw_pcie_prog_inbound_atu(struct dw_pcie *pci, int index, int type,
+ 			     u64 parent_bus_addr, u64 pci_addr, u64 size)
+ {
+diff --git a/drivers/pci/controller/dwc/pcie-designware.h b/drivers/pci/controller/dwc/pcie-designware.h
+index c01634c02..1b162883e 100644
+--- a/drivers/pci/controller/dwc/pcie-designware.h
++++ b/drivers/pci/controller/dwc/pcie-designware.h
+@@ -577,6 +577,8 @@ int dw_pcie_wait_for_link(struct dw_pcie *pci);
+ int dw_pcie_link_get_max_link_width(struct dw_pcie *pci);
+ int dw_pcie_prog_outbound_atu(struct dw_pcie *pci,
+ 			      const struct dw_pcie_ob_atu_cfg *atu);
++void dw_pcie_diag_ib(struct dw_pcie *pci, const char *stage);
++void dw_pcie_diag_ob(struct dw_pcie *pci, const char *stage);
+ int dw_pcie_prog_inbound_atu(struct dw_pcie *pci, int index, int type,
+ 			     u64 parent_bus_addr, u64 pci_addr, u64 size);
+ int dw_pcie_prog_ep_inbound_atu(struct dw_pcie *pci, u8 func_no, int index,
+-- 
+2.56.1
+

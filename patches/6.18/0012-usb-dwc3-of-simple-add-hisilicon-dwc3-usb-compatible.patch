@@ -1,0 +1,25 @@
+From d34e8102c328c1e7081a5d96469066d822b7f78f Mon Sep 17 00:00:00 2001
+From: hisi-9000c formal <buildbot@localhost>
+Date: Mon, 30 Nov 2026 02:55:02 +0800
+Subject: [PATCH 12/14] usb: dwc3: of-simple: add hisilicon,dwc3-usb compatible
+
+The charlotte board's USB node uses the hisilicon,dwc3-usb compatible string.  Add it to the simple glue driver so the xHCI controller probes and the onboard RTL8153 enumerates.
+---
+ drivers/usb/dwc3/dwc3-of-simple.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/usb/dwc3/dwc3-of-simple.c b/drivers/usb/dwc3/dwc3-of-simple.c
+index c11614333..e03a0f5d7 100644
+--- a/drivers/usb/dwc3/dwc3-of-simple.c
++++ b/drivers/usb/dwc3/dwc3-of-simple.c
+@@ -174,6 +174,7 @@ static const struct of_device_id of_dwc3_simple_match[] = {
+ 	{ .compatible = "allwinner,sun50i-h6-dwc3" },
+ 	{ .compatible = "hisilicon,hi3670-dwc3" },
+ 	{ .compatible = "hisilicon,hi3798mv200-dwc3" },
++	{ .compatible = "hisilicon,dwc3-usb" },
+ 	{ .compatible = "intel,keembay-dwc3" },
+ 	{ /* Sentinel */ }
+ };
+-- 
+2.56.1
+
