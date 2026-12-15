@@ -119,7 +119,22 @@ if [[ -r /sys/devices/platform/charlotte-ip-regulators/self_test ]]; then
     sync
 fi
 
-# Extend deadman & soft_reboot beacon while waiting for optional interactive SSH session
+# Staged post-sync DPU v700 hardware MMIO probe (flush+sync before & after each stage!)
+if [[ -w /sys/devices/platform/e8800000.dpu/probe_stage ]]; then
+    for stage in dsi0 glb0 dmc0 dm0 irq; do
+        echo "--- DPU probe_stage: ${stage} (starting) ---" >> "$LOG"
+        sync
+        echo "$stage" > /sys/devices/platform/e8800000.dpu/probe_stage 2>> "$LOG" || true
+        {
+            echo "--- DPU probe_stage: ${stage} (done) ---"
+            cat /sys/devices/platform/e8800000.dpu/hw_state 2>&1 || true
+            dmesg | grep -i "charlotte-dpu\|hisi-dpu" | tail -n 10
+        } >> "$LOG" 2>&1
+        sync
+    done
+fi
+
+# Extend deadman & soft_reboot beacon while waiting briefly for optional /run/kirin-keep
 if [[ -w /sys/kernel/charlotte_deadman/timeout ]]; then
     echo 180 > /sys/kernel/charlotte_deadman/timeout || true
 fi
@@ -127,8 +142,8 @@ if [[ -w /sys/kernel/charlotte_deadman/soft_reboot ]]; then
     echo 150 > /sys/kernel/charlotte_deadman/soft_reboot || true
 fi
 
-echo "kirin-mainline-capture: saved ${LOG}; waiting 60s for /run/kirin-keep before auto-reboot..."
-for _ in $(seq 1 12); do
+echo "kirin-mainline-capture: saved ${LOG}; waiting 10s for /run/kirin-keep before auto-reboot..."
+for _ in $(seq 1 2); do
     if [[ -e /run/kirin-keep ]]; then
         echo "kirin-mainline-capture: /run/kirin-keep detected — disarming deadman & soft_reboot and staying up."
         if [[ -w /sys/kernel/charlotte_deadman/timeout ]]; then

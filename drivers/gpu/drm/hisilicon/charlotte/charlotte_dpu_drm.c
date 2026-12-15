@@ -19,6 +19,7 @@
 
 #include <linux/aperture.h>
 #include <linux/atomic.h>
+#include <linux/delay.h>
 #include <linux/dma-mapping.h>
 #include <linux/errno.h>
 #include <linux/firmware/charlotte-ffa.h>
@@ -83,6 +84,7 @@ struct drm_hisi_gem_create {
 #define DSI_INT_VACT0_START		BIT(7)
 
 /* DACC & DM SRAM offsets (from vendor soc_dpu_define.h / soc_dpu_interface.h) */
+#define DPU_GLB0_OFF			0x013000
 #define DPU_DM_SCENE0_OFF		0x035400
 #define DPU_DM_SCENE1_OFF		0x034400
 #define DPU_DM_SCENE2_OFF		0x033a00
@@ -139,12 +141,17 @@ struct charlotte_dpu {
 	u32 active_scene;
 	u32 active_layer;
 
-	/* Hardware snapshot captured at probe for diagnostics */
+	/* Hardware snapshot captured via staged sysfs probe */
+	u32 probed_mask;
 	u32 snap_ldi_ctrl;
 	u32 snap_ldi_frm_msk;
 	u32 snap_vstate;
 	u32 snap_itf_ints;
 	u32 snap_itf_msk;
+	u32 snap_glb0_0;
+	u32 snap_glb0_4;
+	u32 snap_dmc_clksel0;
+	u32 snap_dmc_clken0;
 	u32 snap_dmc_cfg0;
 	u32 snap_dm0_cmdnext;
 	u32 snap_dm0_layernum;
@@ -154,6 +161,7 @@ struct charlotte_dpu {
 	u32 snap_dm0_l0_addrh;
 	u32 snap_dm0_l0_addrl;
 	u32 snap_dm0_l0_stride;
+	bool irq_requested;
 
 	spinlock_t irq_lock;
 	atomic64_t vsync_count;
@@ -369,7 +377,7 @@ static int charlotte_dpu_enable_vblank(struct drm_crtc *crtc)
 	unsigned long flags;
 	u32 msk;
 
-	if (dpu->dsi_irq <= 0)
+	if (dpu->dsi_irq <= 0 || !dpu->irq_requested)
 		return -EOPNOTSUPP;
 
 	spin_lock_irqsave(&dpu->irq_lock, flags);
@@ -388,7 +396,7 @@ static void charlotte_dpu_disable_vblank(struct drm_crtc *crtc)
 	unsigned long flags;
 	u32 msk;
 
-	if (dpu->dsi_irq <= 0)
+	if (dpu->dsi_irq <= 0 || !dpu->irq_requested)
 		return;
 
 	spin_lock_irqsave(&dpu->irq_lock, flags);
@@ -411,7 +419,8 @@ static void charlotte_dpu_crtc_atomic_flush(struct drm_crtc *crtc,
 
 	crtc->state->event = NULL;
 	spin_lock_irqsave(&crtc->dev->event_lock, flags);
-	if (dpu->dsi_irq > 0 && atomic64_read(&dpu->vsync_count) > 0 &&
+	if (dpu->dsi_irq > 0 && dpu->irq_requested &&
+	    atomic64_read(&dpu->vsync_count) > 0 &&
 	    drm_crtc_vblank_get(crtc) == 0)
 		drm_crtc_arm_vblank_event(crtc, event);
 	else
@@ -515,67 +524,97 @@ static irqreturn_t charlotte_dpu_dsi_isr(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-/* Snapshot live UEFI DPU v700 registers & detect direct scanout eligibility */
-static void charlotte_dpu_inspect_live_hw(struct charlotte_dpu *dpu)
+/* Staged hardware probe triggered from sysfs after rootfs & logging are live */
+static ssize_t probe_stage_store(struct device *dev,
+				 struct device_attribute *attr,
+				 const char *buf, size_t count)
 {
-	static const u32 scene_dm_offs[3] = {
-		DPU_DM_SCENE0_OFF, DPU_DM_SCENE1_OFF, DPU_DM_SCENE2_OFF
-	};
-	u32 s, ln;
+	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
+	int ret;
 
-	dpu->snap_ldi_ctrl    = dpu_readl(dpu, DPU_DSI0_LDI_CTRL);
-	dpu->snap_ldi_frm_msk = dpu_readl(dpu, DPU_DSI0_LDI_FRM_MSK);
-	dpu->snap_vstate      = dpu_readl(dpu, DPU_DSI0_VSTATE);
-	dpu->snap_itf_ints    = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INTS);
-	dpu->snap_itf_msk     = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INT_MSK);
-	dpu->snap_dmc_cfg0    = dpu_readl(dpu, DPU_DMC_CTL_CFG_MODE0(0));
+	if (sysfs_streq(buf, "dsi0")) {
+		dpu->snap_ldi_ctrl    = dpu_readl(dpu, DPU_DSI0_LDI_CTRL);
+		dpu->snap_ldi_frm_msk = dpu_readl(dpu, DPU_DSI0_LDI_FRM_MSK);
+		dpu->snap_vstate      = dpu_readl(dpu, DPU_DSI0_VSTATE);
+		dpu->snap_itf_ints    = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INTS);
+		dpu->snap_itf_msk     = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INT_MSK);
+		dpu->probed_mask |= BIT(0);
+		dev_info(dev,
+			 "probe dsi0 OK: ldi_ctrl=%#x frm_msk=%#x vstate=%#x ints=%#x msk=%#x\n",
+			 dpu->snap_ldi_ctrl, dpu->snap_ldi_frm_msk,
+			 dpu->snap_vstate, dpu->snap_itf_ints,
+			 dpu->snap_itf_msk);
+	} else if (sysfs_streq(buf, "glb0")) {
+		dpu->snap_glb0_0 = dpu_readl(dpu, DPU_GLB0_OFF + 0x0);
+		dpu->snap_glb0_4 = dpu_readl(dpu, DPU_GLB0_OFF + 0x4);
+		dpu->probed_mask |= BIT(1);
+		dev_info(dev, "probe glb0 OK: glb0[0]=%#x glb0[4]=%#x\n",
+			 dpu->snap_glb0_0, dpu->snap_glb0_4);
+	} else if (sysfs_streq(buf, "dmc0")) {
+		dpu->snap_dmc_clksel0 = dpu_readl(dpu, DPU_DMC_CLK_SEL(0));
+		dpu->snap_dmc_clken0  = dpu_readl(dpu, DPU_DMC_CLK_EN(0));
+		dpu->snap_dmc_cfg0    = dpu_readl(dpu, DPU_DMC_CTL_CFG_MODE0(0));
+		dpu->probed_mask |= BIT(2);
+		dev_info(dev, "probe dmc0 OK: clksel0=%#x clken0=%#x cfg0=%#x\n",
+			 dpu->snap_dmc_clksel0, dpu->snap_dmc_clken0,
+			 dpu->snap_dmc_cfg0);
+	} else if (sysfs_streq(buf, "dm0")) {
+		u32 ln;
 
-	dpu->snap_dm0_cmdnext   = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_CMDLIST_NEXT_ADDR_OFF);
-	dpu->snap_dm0_layernum  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_SCENE_LAYER_NUM_OFF);
-	dpu->snap_dm0_ovsize    = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_OV_IMG_WIDTH_OFF);
-	dpu->snap_dm0_l0_size   = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_HEIGHT_OFF(0));
-	dpu->snap_dm0_l0_dmasel = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_DMA_SEL_OFF(0));
-	dpu->snap_dm0_l0_addrh  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR3_H_OFF(0));
-	dpu->snap_dm0_l0_addrl  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR0_L_OFF(0));
-	dpu->snap_dm0_l0_stride = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_STRIDE0_OFF(0));
-
-	dev_info(dpu->dev,
-		 "live DPU: ldi_ctrl=%#x vstate=%#x itf_msk=%#x dmc_cfg0=%#x dm0(cmd=%#x layers=%#x ov=%#x l0:size=%#x fmt=%#x addr=%#x:%#x stride=%#x)\n",
-		 dpu->snap_ldi_ctrl, dpu->snap_vstate, dpu->snap_itf_msk,
-		 dpu->snap_dmc_cfg0, dpu->snap_dm0_cmdnext, dpu->snap_dm0_layernum,
-		 dpu->snap_dm0_ovsize, dpu->snap_dm0_l0_size, dpu->snap_dm0_l0_dmasel,
-		 dpu->snap_dm0_l0_addrh, dpu->snap_dm0_l0_addrl, dpu->snap_dm0_l0_stride);
-
-	if (!direct_scanout || !dpu->gop_base)
-		return;
-
-	/* Check if any online scene DM directly references UEFI's GOP buffer */
-	for (s = 0; s < ARRAY_SIZE(scene_dm_offs); s++) {
-		u32 dm = scene_dm_offs[s];
-		u32 cfg_mode = dpu_readl(dpu, DPU_DMC_CTL_CFG_MODE0(s));
-
+		dpu->snap_dm0_cmdnext   = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_CMDLIST_NEXT_ADDR_OFF);
+		dpu->snap_dm0_layernum  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_SCENE_LAYER_NUM_OFF);
+		dpu->snap_dm0_ovsize    = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_OV_IMG_WIDTH_OFF);
+		dpu->snap_dm0_l0_size   = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_HEIGHT_OFF(0));
+		dpu->snap_dm0_l0_dmasel = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_DMA_SEL_OFF(0));
+		dpu->snap_dm0_l0_addrh  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR3_H_OFF(0));
+		dpu->snap_dm0_l0_addrl  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR0_L_OFF(0));
+		dpu->snap_dm0_l0_stride = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_STRIDE0_OFF(0));
+		dpu->probed_mask |= BIT(3);
+		dev_info(dev,
+			 "probe dm0 OK: cmd=%#x layers=%#x ov=%#x l0(size=%#x fmt=%#x addr=%#x:%#x stride=%#x)\n",
+			 dpu->snap_dm0_cmdnext, dpu->snap_dm0_layernum,
+			 dpu->snap_dm0_ovsize, dpu->snap_dm0_l0_size,
+			 dpu->snap_dm0_l0_dmasel, dpu->snap_dm0_l0_addrh,
+			 dpu->snap_dm0_l0_addrl, dpu->snap_dm0_l0_stride);
 		for (ln = 0; ln < 4; ln++) {
-			u32 al = dpu_readl(dpu, dm + DM_LAYER_START_ADDR0_L_OFF(ln));
-			u32 ah = dpu_readl(dpu, dm + DM_LAYER_START_ADDR3_H_OFF(ln)) & 0xff;
+			u32 al = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR0_L_OFF(ln));
+			u32 ah = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR3_H_OFF(ln)) & 0xff;
+			u32 st = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_STRIDE0_OFF(ln));
 			u64 addr = ((u64)ah << 32) | al;
-
-			if (addr == (u64)dpu->gop_base && (cfg_mode & 0x1) == 0) {
-				dpu->hw_direct = true;
-				dpu->active_scene = s;
-				dpu->active_dm_off = dm;
-				dpu->active_layer = ln;
-				dev_info(dpu->dev,
-					 "matched live UEFI GOP %#llx at DM scene%u layer%u (direct zero-copy scanout ACTIVE!)\n",
-					 (unsigned long long)addr, s, ln);
-				return;
-			}
+			if (addr || st)
+				dev_info(dev, "  dm0 layer%u: addr=%#llx stride=%#x\n",
+					 ln, (unsigned long long)addr, st);
 		}
+	} else if (sysfs_streq(buf, "irq")) {
+		if (dpu->dsi_irq <= 0)
+			return -ENODEV;
+		if (!dpu->irq_requested) {
+			dpu_writel(dpu, DPU_DSI0_CPU_ITF_INT_MSK, ~0U);
+			dpu_writel(dpu, DPU_DSI0_CPU_ITF_INTS, ~0U);
+			ret = devm_request_irq(dev, dpu->dsi_irq,
+					       charlotte_dpu_dsi_isr,
+					       IRQF_SHARED, dev_name(dev), dpu);
+			if (ret) {
+				dev_warn(dev, "probe irq %d failed: %d\n",
+					 dpu->dsi_irq, ret);
+				return ret;
+			}
+			dpu->irq_requested = true;
+		}
+		charlotte_dpu_enable_vblank(&dpu->crtc);
+		msleep(100);
+		charlotte_dpu_disable_vblank(&dpu->crtc);
+		dpu->probed_mask |= BIT(4);
+		dev_info(dev, "probe irq OK: dsi_irq=%d vsync_100ms=%lld\n",
+			 dpu->dsi_irq,
+			 (long long)atomic64_read(&dpu->vsync_count));
+	} else {
+		return -EINVAL;
 	}
 
-	dev_info(dpu->dev,
-		 "UEFI GOP %#llx not in direct DM SRAM; using seamless GOP shadow scanout (check sysfs hw_state)\n",
-		 (unsigned long long)dpu->gop_base);
+	return count;
 }
+static DEVICE_ATTR_WO(probe_stage);
 
 static ssize_t hw_state_show(struct device *dev, struct device_attribute *attr,
 			     char *buf)
@@ -583,33 +622,35 @@ static ssize_t hw_state_show(struct device *dev, struct device_attribute *attr,
 	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
 
 	return sysfs_emit(buf,
-		"mode=%s gop=%#llx (%ux%u stride=%u)\n"
-		"dsi_irq=%d vsync_count=%lld flip_count=%lld\n"
-		"ldi_ctrl=%#x ldi_frm_msk=%#x vstate=%#x itf_ints=%#x itf_msk=%#x\n"
-		"dmc_cfg0=%#x dm0_cmdnext=%#x dm0_layernum=%#x dm0_ovsize=%#x\n"
-		"dm0_l0: size=%#x dmasel=%#x addrh=%#x addrl=%#x stride=%#x\n"
-		"live_vstate=%#x live_itf_ints=%#x live_itf_msk=%#x\n",
+		"mode=%s probed_mask=%#x gop=%#llx (%ux%u stride=%u iomem=%d mapped=%d)\n"
+		"dsi_irq=%d irq_req=%d vsync_count=%lld flip_count=%lld\n"
+		"dsi0: ldi_ctrl=%#x ldi_frm_msk=%#x vstate=%#x itf_ints=%#x itf_msk=%#x\n"
+		"glb0: r0=%#x r4=%#x dmc0: clksel=%#x clken=%#x cfg0=%#x\n"
+		"dm0: cmdnext=%#x layernum=%#x ovsize=%#x\n"
+		"dm0_l0: size=%#x dmasel=%#x addrh=%#x addrl=%#x stride=%#x\n",
 		dpu->hw_direct ? "direct-dm" : "gop-shadow",
+		dpu->probed_mask,
 		(unsigned long long)dpu->gop_base, dpu->gop_width,
 		dpu->gop_height, dpu->gop_stride,
-		dpu->dsi_irq,
+		dpu->gop_is_iomem ? 1 : 0, dpu->gop_vaddr ? 1 : 0,
+		dpu->dsi_irq, dpu->irq_requested ? 1 : 0,
 		(long long)atomic64_read(&dpu->vsync_count),
 		(long long)atomic64_read(&dpu->flip_count),
 		dpu->snap_ldi_ctrl, dpu->snap_ldi_frm_msk, dpu->snap_vstate,
 		dpu->snap_itf_ints, dpu->snap_itf_msk,
-		dpu->snap_dmc_cfg0, dpu->snap_dm0_cmdnext,
-		dpu->snap_dm0_layernum, dpu->snap_dm0_ovsize,
+		dpu->snap_glb0_0, dpu->snap_glb0_4,
+		dpu->snap_dmc_clksel0, dpu->snap_dmc_clken0, dpu->snap_dmc_cfg0,
+		dpu->snap_dm0_cmdnext, dpu->snap_dm0_layernum,
+		dpu->snap_dm0_ovsize,
 		dpu->snap_dm0_l0_size, dpu->snap_dm0_l0_dmasel,
 		dpu->snap_dm0_l0_addrh, dpu->snap_dm0_l0_addrl,
-		dpu->snap_dm0_l0_stride,
-		dpu_readl(dpu, DPU_DSI0_VSTATE),
-		dpu_readl(dpu, DPU_DSI0_CPU_ITF_INTS),
-		dpu_readl(dpu, DPU_DSI0_CPU_ITF_INT_MSK));
+		dpu->snap_dm0_l0_stride);
 }
 static DEVICE_ATTR_RO(hw_state);
 
 static struct attribute *charlotte_dpu_attrs[] = {
 	&dev_attr_hw_state.attr,
+	&dev_attr_probe_stage.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(charlotte_dpu);
@@ -677,9 +718,12 @@ static int charlotte_dpu_probe(struct platform_device *pdev)
 			  screen_info.lfb_linelength : dpu->gop_width * 4;
 	dpu->gop_size = (size_t)dpu->gop_stride * dpu->gop_height;
 
-	charlotte_dpu_inspect_live_hw(dpu);
-
-	if (!dpu->hw_direct && dpu->gop_base && dpu->gop_size) {
+	/*
+	 * Do NOT touch DPU/DACC MMIO or attach dsi_irq during early boot probe;
+	 * start in 100% safe seamless UEFI-GOP shadow mode and allow staged
+	 * hardware inspection via /sys/devices/platform/e8800000.dpu/probe_stage.
+	 */
+	if (dpu->gop_base && dpu->gop_size) {
 		void *vaddr = devm_memremap(dev, dpu->gop_base, dpu->gop_size,
 					    MEMREMAP_WC | MEMREMAP_WT | MEMREMAP_WB);
 		if (!IS_ERR(vaddr)) {
@@ -746,18 +790,6 @@ static int charlotte_dpu_probe(struct platform_device *pdev)
 		return ret;
 
 	dpu->dsi_irq = platform_get_irq_optional(pdev, 0);
-	if (dpu->dsi_irq > 0) {
-		/* Mask & clear all DSI0 CPU interrupts before attaching ISR */
-		dpu_writel(dpu, DPU_DSI0_CPU_ITF_INT_MSK, ~0U);
-		dpu_writel(dpu, DPU_DSI0_CPU_ITF_INTS, ~0U);
-		ret = devm_request_irq(dev, dpu->dsi_irq, charlotte_dpu_dsi_isr,
-				       IRQF_SHARED, dev_name(dev), dpu);
-		if (ret) {
-			dev_warn(dev, "dsi irq %d request failed: %d\n",
-				 dpu->dsi_irq, ret);
-			dpu->dsi_irq = -1;
-		}
-	}
 
 	drm_mode_config_reset(drm);
 
