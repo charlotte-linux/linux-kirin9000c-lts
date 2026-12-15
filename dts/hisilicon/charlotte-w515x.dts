@@ -130,11 +130,12 @@
 	status = "okay";
 };
 
-/* Disabled on Boot #2 to isolate pure UFS+USB+NIC+ramoops boot first */
+/* Onboard ASMedia ASM1064 SATA AHCI controller on PCIe0 */
 &pcie0 {
-	status = "disabled";
+	status = "okay";
 };
 
+/* External x1 PCIe1 slot disabled (target is onboard HDMI + Maleoon 910) */
 &pcie1 {
 	status = "disabled";
 };

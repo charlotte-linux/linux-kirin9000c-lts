@@ -1,18 +1,26 @@
-From c670c2062eca0974bdc8a2784e5ef338d206cb17 Mon Sep 17 00:00:00 2001
+From 98cb47851ba9cfcb83e0402af5d792c46b5de7dc Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 11:16:54 +0800
 Subject: [PATCH] efi/libstub: charlotte: preserve GOP across ExitBootServices
  via kirin.keep_gop
 
 ---
- drivers/firmware/efi/libstub/fdt.c | 125 +++++++++++++++++++++++++++++
- 1 file changed, 125 insertions(+)
+ drivers/firmware/efi/libstub/fdt.c | 153 +++++++++++++++++++++++++++++
+ 1 file changed, 153 insertions(+)
 
 diff --git a/drivers/firmware/efi/libstub/fdt.c b/drivers/firmware/efi/libstub/fdt.c
-index b7a2d7aa6..518974f29 100644
+index b7a2d7aa6..7f5775630 100644
 --- a/drivers/firmware/efi/libstub/fdt.c
 +++ b/drivers/firmware/efi/libstub/fdt.c
-@@ -186,14 +186,125 @@ struct exit_boot_struct {
+@@ -9,6 +9,7 @@
+ 
+ #include <linux/efi.h>
+ #include <linux/libfdt.h>
++#include <linux/screen_info.h>
+ #include <asm/efi.h>
+ 
+ #include "efistub.h"
+@@ -186,14 +187,125 @@ struct exit_boot_struct {
  	efi_memory_desc_t	*runtime_map;
  	int			runtime_entry_count;
  	void			*new_fdt_addr;
@@ -138,7 +146,7 @@ index b7a2d7aa6..518974f29 100644
  	/*
  	 * Update the memory map with virtual addresses. The function will also
  	 * populate @runtime_map with copies of just the EFI_MEMORY_RUNTIME
-@@ -290,6 +401,20 @@ efi_status_t allocate_new_fdt_and_exit_boot(void *handle,
+@@ -290,6 +402,47 @@ efi_status_t allocate_new_fdt_and_exit_boot(void *handle,
  	}
  
  	priv.new_fdt_addr = (void *)*new_fdt_addr;
@@ -146,6 +154,8 @@ index b7a2d7aa6..518974f29 100644
 +
 +	if (priv.keep_gop) {
 +		struct efi_boot_memmap *probe_map;
++		efi_guid_t gop_proto = EFI_GRAPHICS_OUTPUT_PROTOCOL_GUID;
++		efi_graphics_output_protocol_t *gop = NULL;
 +
 +		if (efi_get_memory_map(&probe_map, false) == EFI_SUCCESS) {
 +			unsigned int kept = 0, boot;
@@ -154,6 +164,31 @@ index b7a2d7aa6..518974f29 100644
 +			efi_bs_call(free_pool, probe_map);
 +			efi_info("charlotte: neutralised %u boot-time EBS handlers (kept %u runtime)\n",
 +				 boot, kept);
++		}
++
++		/*
++		 * Byosoft UEFI double-buffers GOP on ConOut/Blt writes.
++		 * Re-read the active frontbuffer address AFTER the final
++		 * efi_info() call and sync it into screen_info so both
++		 * earlycon=efifb and efifb/fbcon render to the live scanout
++		 * buffer.
++		 */
++		if (efi_bs_call(locate_protocol, &gop_proto, NULL,
++				(void **)&gop) == EFI_SUCCESS && gop &&
++		    gop->mode && gop->mode->info) {
++			u64 fb = efi_table_attr(gop->mode, frame_buffer_base);
++			struct screen_info *si = alloc_screen_info();
++
++			if (!si)
++				si = get_efi_config_table(LINUX_EFI_SCREEN_INFO_TABLE_GUID);
++			if (si && fb) {
++				si->lfb_base = (u32)fb;
++				si->ext_lfb_base = (u32)(fb >> 32);
++				if (si->ext_lfb_base)
++					si->capabilities |= VIDEO_CAPABILITY_64BIT_BASE;
++				else
++					si->capabilities &= ~VIDEO_CAPABILITY_64BIT_BASE;
++			}
 +		}
 +	}
  

@@ -99,3 +99,8 @@ CONFIG_HID=y
 CONFIG_HID_GENERIC=y
 CONFIG_USB_HID=y
 CONFIG_INPUT_EVDEV=y
+
+# Firmware loader compression support (Fedora /lib/firmware uses .xz / .zst)
+CONFIG_FW_LOADER_COMPRESS=y
+CONFIG_FW_LOADER_COMPRESS_XZ=y
+CONFIG_FW_LOADER_COMPRESS_ZSTD=y
