@@ -275,15 +275,35 @@ static void charlotte_dpu_shadow_blit(struct charlotte_dpu *dpu,
 				      struct drm_gem_dma_object *dma_obj)
 {
 	u32 copy_h, copy_bytes, y;
+	phys_addr_t paddr;
+	size_t src_span;
+	bool use_cached = false;
 	const u8 *src;
 	u8 *dst;
 
-	if (!dpu->gop_vaddr || !dma_obj->vaddr)
+	if (!dpu->gop_vaddr)
 		return;
 
 	copy_h = min(fb->height, dpu->gop_height);
 	copy_bytes = min(fb->pitches[0], dpu->gop_stride);
-	src = (const u8 *)dma_obj->vaddr + fb->offsets[0];
+	paddr = dma_obj->dma_addr + fb->offsets[0];
+	src_span = (size_t)copy_h * fb->pitches[0];
+
+	/*
+	 * Reading 8 MiB from WC (MT_NORMAL_NC) dma_obj->vaddr on ARM64 is
+	 * uncached (~120 ms/frame). Invalidating and reading via the cacheable
+	 * kernel linear map (phys_to_virt) into WC gop_vaddr takes <1 ms.
+	 */
+	if (paddr && pfn_valid(PFN_DOWN(paddr)) &&
+	    pfn_valid(PFN_DOWN(paddr + src_span - 1))) {
+		dma_sync_single_for_cpu(dpu->dev, paddr, src_span, DMA_FROM_DEVICE);
+		src = (const u8 *)phys_to_virt(paddr);
+		use_cached = true;
+	} else {
+		if (!dma_obj->vaddr)
+			return;
+		src = (const u8 *)dma_obj->vaddr + fb->offsets[0];
+	}
 	dst = (u8 *)dpu->gop_vaddr;
 
 	if (fb->pitches[0] == dpu->gop_stride) {
@@ -304,6 +324,9 @@ static void charlotte_dpu_shadow_blit(struct charlotte_dpu *dpu,
 				       copy_bytes);
 		}
 	}
+
+	if (use_cached)
+		dma_sync_single_for_device(dpu->dev, paddr, src_span, DMA_FROM_DEVICE);
 }
 
 static void charlotte_dpu_hw_flip(struct charlotte_dpu *dpu,
@@ -650,9 +673,39 @@ static ssize_t hw_state_show(struct device *dev, struct device_attribute *attr,
 }
 static DEVICE_ATTR_RO(hw_state);
 
+static ssize_t hw_direct_show(struct device *dev, struct device_attribute *attr,
+			      char *buf)
+{
+	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
+
+	return sysfs_emit(buf, "%d\n", dpu->hw_direct ? 1 : 0);
+}
+
+static ssize_t hw_direct_store(struct device *dev, struct device_attribute *attr,
+			       const char *buf, size_t count)
+{
+	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
+	bool val;
+	int ret;
+
+	ret = kstrtobool(buf, &val);
+	if (ret)
+		return ret;
+
+	dpu->active_dm_off = DPU_DM_SCENE0_OFF;
+	dpu->active_scene = 0;
+	dpu->active_layer = 0;
+	dpu->hw_direct = val;
+	dev_info(dev, "switched scanout mode to %s\n",
+		 val ? "direct-dm" : "gop-shadow");
+	return count;
+}
+static DEVICE_ATTR_RW(hw_direct);
+
 static struct attribute *charlotte_dpu_attrs[] = {
 	&dev_attr_hw_state.attr,
 	&dev_attr_probe_stage.attr,
+	&dev_attr_hw_direct.attr,
 	NULL,
 };
 ATTRIBUTE_GROUPS(charlotte_dpu);
