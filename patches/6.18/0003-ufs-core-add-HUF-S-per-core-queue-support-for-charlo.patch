@@ -1,7 +1,7 @@
-From 9febf3f3d28e809dd510e9a8b8379c63a3a3f6fb Mon Sep 17 00:00:00 2001
+From 4b130da67b07a66fde24705084e69fc4f2697f1d Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 09:47:22 +0800
-Subject: [PATCH 03/14] ufs: core: add HUF S per-core queue support for
+Subject: [PATCH 03/15] ufs: core: add HUF S per-core queue support for
  charlotte
 
 ---

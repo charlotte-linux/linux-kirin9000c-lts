@@ -1,7 +1,7 @@
-From d537a13aeb1e0135f21c8cb2ae7ad62ff7068f86 Mon Sep 17 00:00:00 2001
+From b96edebcb4ea31b6780b1862c7fabb8f6a716e6c Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Tue, 15 Dec 2026 09:47:50 +0800
-Subject: [PATCH 14/14] watchdog: add HiSilicon Kirin 9000C WDT V500 deadman
+Date: Tue, 15 Dec 2026 10:32:34 +0800
+Subject: [PATCH 14/15] watchdog: add HiSilicon Kirin 9000C WDT V500 deadman
  driver
 
 ---
@@ -42,7 +42,7 @@ index b680e4d3c..6184f79c9 100644
 +obj-$(CONFIG_CHARLOTTE_DEADMAN) += charlotte-deadman.o
 diff --git a/drivers/watchdog/charlotte-deadman.c b/drivers/watchdog/charlotte-deadman.c
 new file mode 100644
-index 000000000..e95e9ed8e
+index 000000000..674d3b8d3
 --- /dev/null
 +++ b/drivers/watchdog/charlotte-deadman.c
 @@ -0,0 +1,219 @@
@@ -261,7 +261,7 @@ index 000000000..e95e9ed8e
 +
 +	return 0;
 +}
-+subsys_initcall(charlotte_deadman_init);
++late_initcall(charlotte_deadman_init);
 +
 +MODULE_DESCRIPTION("HiSilicon Kirin 9000C WDT V500 deadman watchdog");
 +MODULE_LICENSE("GPL");

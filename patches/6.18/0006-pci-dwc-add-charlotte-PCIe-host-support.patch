@@ -1,7 +1,7 @@
-From d4b5546d9d135c2f7015cc45988052d0c0edb941 Mon Sep 17 00:00:00 2001
+From ea60648cddc77af765c69c9717d2a54c4320c9e8 Mon Sep 17 00:00:00 2001
 From: hisi-9000c buildbot <buildbot@localhost>
 Date: Tue, 24 Nov 2026 04:11:34 +0800
-Subject: [PATCH 06/14] pci: dwc: add charlotte PCIe host support
+Subject: [PATCH 06/15] pci: dwc: add charlotte PCIe host support
 
 Add a DesignWare glue driver for the Huawei kport PCIe controllers on
 the Kirin 9000C (charlotte).  The vendor pcie-kport stack cannot be

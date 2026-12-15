@@ -1,7 +1,7 @@
-From 1c3e29d034997d25d8d508c9b3709bc2d0be20d8 Mon Sep 17 00:00:00 2001
+From 00cb960a5332d8bf8d9340e8089ed06d2c84a6d7 Mon Sep 17 00:00:00 2001
 From: hisi-9000c buildbot <buildbot@localhost>
 Date: Mon, 30 Nov 2026 00:45:54 +0800
-Subject: [PATCH 09/14] cpufreq: charlotte: add hw_vote based CPUFreq support
+Subject: [PATCH 09/15] cpufreq: charlotte: add hw_vote based CPUFreq support
 
 The Kirin 9000C CPU clusters have no mainline clock provider.  Frequency
 changes go through the vendor hw_vote block at 0xff340000: the target

@@ -2,6 +2,7 @@
 # Shared across Linux 6.18 LTS and Linux 7.3+ tracks
 
 # Fast, clean native builds (no multi-GB debug symbols or Rust)
+# CONFIG_LOCALVERSION_AUTO is not set
 # CONFIG_DEBUG_INFO is not set
 CONFIG_DEBUG_INFO_NONE=y
 # CONFIG_RUST is not set

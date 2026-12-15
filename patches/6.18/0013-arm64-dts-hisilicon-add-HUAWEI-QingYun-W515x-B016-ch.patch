@@ -1,13 +1,13 @@
-From fccd577b21a19352252807540071a010e211f869 Mon Sep 17 00:00:00 2001
+From 1f77d7ac364372cdaca786f2a7b11c086fb160cd Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Tue, 15 Dec 2026 09:47:50 +0800
-Subject: [PATCH 13/14] arm64: dts: hisilicon: add HUAWEI QingYun W515x-B016
+Date: Tue, 15 Dec 2026 10:32:34 +0800
+Subject: [PATCH 13/15] arm64: dts: hisilicon: add HUAWEI QingYun W515x-B016
  (charlotte) board
 
 ---
  arch/arm64/boot/dts/hisilicon/Makefile        |   1 +
- .../boot/dts/hisilicon/charlotte-w515x.dts    | 311 ++++++++++++++++++
- 2 files changed, 312 insertions(+)
+ .../boot/dts/hisilicon/charlotte-w515x.dts    | 139 ++++++++++++++++++
+ 2 files changed, 140 insertions(+)
  create mode 100644 arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
 
 diff --git a/arch/arm64/boot/dts/hisilicon/Makefile b/arch/arm64/boot/dts/hisilicon/Makefile
@@ -21,23 +21,22 @@ index b12f30830..aba2f483c 100644
 +dtb-$(CONFIG_ARCH_HISI) += charlotte-w515x.dtb
 diff --git a/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts b/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
 new file mode 100644
-index 000000000..39b1dbbb8
+index 000000000..18bcbaf78
 --- /dev/null
 +++ b/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,139 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * HUAWEI QingYun W515x-B016 (mainboard SP1PANGUXM, Kirin 9000C / "charlotte")
 + *
-+ * Verified against live vendor 5.10.97-33-9000c Device Tree (Byosoft UEFI 1.00.16):
-+ * - 8c12t CPU (4x A510 418-1530 MHz, 3x2t TaiShan-v120 418-2150 MHz,
-+ *   1x2t TaiShan-v120 1239-2487 MHz)
-+ * - Samsung KLUEG4RHGB-B0E1 256 GB UFS (HUF S)
-+ * - PCIe0 (f8000000): onboard ASMedia ASM1064 SATA AHCI
-+ * - PCIe1 (edc00000): empty slot (disabled on stock W515x)
-+ * - USB (efc00000): DWC3 + RTS5411 hub + RTL8153 GbE
-+ * - Ramoops pstore at 0x2fc40000 (1 MiB, matching stock 5.10 layout)
-+ * - Hardware watchdog0 (hisilicon,wdtv500) at 0xff4e1000
++ * Phase 0 Boot #2 minimal isolated profile:
++ * - Keeps ONLY the proven 14 low-memory reserved-memory nodes from charlotte.dtsi
++ *   (plus canonical ramoops on pstore-mem@2fc40000) to avoid colliding with
++ *   UEFI/GRUB kernel/initramfs load addresses in mid-RAM.
++ * - Drops stdout-path = &uart0 (no serial cable attached).
++ * - W515x CPU OPPs (418-1530 / 418-2150 / 1239-2487 MHz).
++ * - UFS + USB (DWC3 + RTL8153) enabled; PCIe0/PCIe1 disabled for minimal Boot #2
++ *   isolation (PCIe0 ASM1064 SATA re-enabled immediately after Boot #2 succeeds).
 + */
 +
 +/dts-v1/;
@@ -54,7 +53,6 @@ index 000000000..39b1dbbb8
 +
 +	chosen {
 +		bootargs = "console=tty0 loglevel=7";
-+		stdout-path = &uart0;
 +	};
 +
 +	memory@400000 {
@@ -130,11 +128,6 @@ index 000000000..39b1dbbb8
 +	};
 +
 +	reserved-memory {
-+		/*
-+		 * Canonical mainline ramoops node matching stock 5.10 layout
-+		 * so systemd-pstore automatically archives 6.18/7.3 console
-+		 * and panic logs across warm reboots.
-+		 */
 +		pstore-mem@2fc40000 {
 +			compatible = "ramoops";
 +			record-size = <0x20000>;
@@ -142,170 +135,6 @@ index 000000000..39b1dbbb8
 +			ftrace-size = <0x0>;
 +			pmsg-size = <0x20000>;
 +			ecc-size = <0x0>;
-+		};
-+
-+		/*
-+		 * Additional firmware / secure-world no-map reservations
-+		 * present on W515x-B016 live DT (avoiding TrustZone / NoC faults).
-+		 */
-+		sensorhub-shmemext@10000000 {
-+			reg = <0x0 0x10000000 0x0 0x600000>;
-+			no-map;
-+		};
-+
-+		sensorhub-shmem@10600000 {
-+			reg = <0x0 0x10600000 0x0 0x40000>;
-+			no-map;
-+		};
-+
-+		iommu-pgtable@106c0000 {
-+			reg = <0x0 0x106c0000 0x0 0x200000>;
-+			no-map;
-+		};
-+
-+		fka-mem@108c0000 {
-+			reg = <0x0 0x108c0000 0x0 0xfe000>;
-+			no-map;
-+		};
-+
-+		teeos-cmdline@109be000 {
-+			reg = <0x0 0x109be000 0x0 0x1000>;
-+			no-map;
-+		};
-+
-+		mntndump@109bf000 {
-+			reg = <0x0 0x109bf000 0x0 0x1000>;
-+			no-map;
-+		};
-+
-+		dp-dhcp@11340000 {
-+			reg = <0x0 0x11340000 0x0 0x80000>;
-+			no-map;
-+		};
-+
-+		npu-tiny@13600000 {
-+			reg = <0x0 0x13600000 0x0 0x600000>;
-+			no-map;
-+		};
-+
-+		mini-isp@13c00000 {
-+			reg = <0x0 0x13c00000 0x0 0x200000>;
-+			no-map;
-+		};
-+
-+		sec-smmu-tcu@14380000 {
-+			reg = <0x0 0x14380000 0x0 0x180000>;
-+			no-map;
-+		};
-+
-+		sensorhub-sdc@14500000 {
-+			reg = <0x0 0x14500000 0x0 0x100000>;
-+			no-map;
-+		};
-+
-+		secos@14600000 {
-+			reg = <0x0 0x14600000 0x0 0x3200000>;
-+			no-map;
-+		};
-+
-+		thee@17800000 {
-+			reg = <0x0 0x17800000 0x0 0xb00000>;
-+			no-map;
-+		};
-+
-+		modem-nsro@1e000000 {
-+			reg = <0x0 0x1e000000 0x0 0xe00000>;
-+			no-map;
-+		};
-+
-+		modem-share@1ee00000 {
-+			reg = <0x0 0x1ee00000 0x0 0x200000>;
-+			no-map;
-+		};
-+
-+		modem-mntn@1f000000 {
-+			reg = <0x0 0x1f000000 0x0 0x400000>;
-+			no-map;
-+		};
-+
-+		modem-sa@20000000 {
-+			reg = <0x0 0x20000000 0x0 0x9e00000>;
-+			no-map;
-+		};
-+
-+		supersonic-ex@2b400000 {
-+			reg = <0x0 0x2b400000 0x0 0x980000>;
-+			no-map;
-+		};
-+
-+		supersonic@2c200000 {
-+			reg = <0x0 0x2c200000 0x0 0x9b0000>;
-+			no-map;
-+		};
-+
-+		fingerprint-dma@2cbb0000 {
-+			reg = <0x0 0x2cbb0000 0x0 0x50000>;
-+			no-map;
-+		};
-+
-+		sec-camera@2cc00000 {
-+			reg = <0x0 0x2cc00000 0x0 0xc00000>;
-+			no-map;
-+		};
-+
-+		hieps@2d800000 {
-+			reg = <0x0 0x2d800000 0x0 0x200000>;
-+			no-map;
-+		};
-+
-+		hifi-data@2f080000 {
-+			reg = <0x0 0x2f080000 0x0 0x580000>;
-+			no-map;
-+		};
-+
-+		npu-ai-ts-fw@2fd40000 {
-+			reg = <0x0 0x2fd40000 0x0 0x400000>;
-+			no-map;
-+		};
-+
-+		npu-ai-server@30140000 {
-+			reg = <0x0 0x30140000 0x0 0x600000>;
-+			no-map;
-+		};
-+
-+		uefi-rt@5f800000 {
-+			reg = <0x0 0x5f800000 0x0 0x800000>;
-+			no-map;
-+		};
-+
-+		gcov-bl31@64000000 {
-+			reg = <0x0 0x64000000 0x0 0x1000000>;
-+			no-map;
-+		};
-+
-+		hhee-kasan@68000000 {
-+			reg = <0x0 0x68000000 0x0 0x2000000>;
-+			no-map;
-+		};
-+
-+		hota@6ce00000 {
-+			reg = <0x0 0x6ce00000 0x0 0x10000000>;
-+			no-map;
-+		};
-+
-+		modem-sec-alloc@7ce00000 {
-+			reg = <0x0 0x7ce00000 0x0 0x3200000>;
-+			no-map;
-+		};
-+
-+		modem-s@a0000000 {
-+			reg = <0x0 0xa0000000 0x0 0xe000000>;
-+			no-map;
-+		};
-+
-+		modem-odt@b0f80000 {
-+			reg = <0x0 0xb0f80000 0x0 0x8000000>;
-+			no-map;
 +		};
 +	};
 +};
@@ -327,12 +156,11 @@ index 000000000..39b1dbbb8
 +	status = "okay";
 +};
 +
-+/* Onboard ASMedia ASM1064 SATA controller */
++/* Disabled on Boot #2 to isolate pure UFS+USB+NIC+ramoops boot first */
 +&pcie0 {
-+	status = "okay";
++	status = "disabled";
 +};
 +
-+/* External PCIe1 slot is empty on stock W515x-B016 */
 +&pcie1 {
 +	status = "disabled";
 +};

@@ -1,7 +1,7 @@
-From 5c38dd2ca4b678b44ea48824d733e50f2c4a0695 Mon Sep 17 00:00:00 2001
+From ed02ecc95110e47c37d862ce7ee6c4dfb2110d8c Mon Sep 17 00:00:00 2001
 From: charlotte bring-up <bringup@localhost>
 Date: Tue, 24 Nov 2026 00:48:12 +0800
-Subject: [PATCH 01/14] arm64: dts: hisilicon: add QHW-100 (charlotte) board
+Subject: [PATCH 01/15] arm64: dts: hisilicon: add QHW-100 (charlotte) board
  support
 
 Add the device tree for the HUAWEI QHW-100 single board computer, which is

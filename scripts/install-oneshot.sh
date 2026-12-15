@@ -59,14 +59,19 @@ if [[ ! -f /boot/efi/EFI/kirin-mainline/grubenv ]]; then
     grub2-editenv /boot/efi/EFI/kirin-mainline/grubenv create
 fi
 
-echo "[install] Installing custom.cfg onto /dev/sdd3 (/boot/grub/custom.cfg) ..."
+echo "[install] Installing custom.cfg onto /dev/sdd3 (/boot/grub/custom.cfg) for ${KREL} ..."
+TMP_CFG="$(mktemp /tmp/kirin-custom.cfg.XXXXXX)"
+sed "s|@KREL@|${KREL}|g" "${REPO_ROOT}/harness/grub/custom.cfg" > "$TMP_CFG"
+grub2-script-check "$TMP_CFG"
+
 MNT="$(mktemp -d /mnt/kylin-grub.XXXXXX)"
-trap 'umount "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true' EXIT
+trap 'rm -f "$TMP_CFG"; umount "$MNT" 2>/dev/null || true; rmdir "$MNT" 2>/dev/null || true' EXIT
 mount /dev/sdd3 "$MNT"
-install -m644 "${REPO_ROOT}/harness/grub/custom.cfg" "${MNT}/boot/grub/custom.cfg"
+install -m644 "$TMP_CFG" "${MNT}/boot/grub/custom.cfg"
 sync
 umount "$MNT"
 rmdir "$MNT"
+rm -f "$TMP_CFG"
 trap - EXIT
 
 if [[ "$ARM" == "--arm" ]]; then

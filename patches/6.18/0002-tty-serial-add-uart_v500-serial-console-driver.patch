@@ -1,7 +1,7 @@
-From ce6eb05bc00f173255a108a2a576eeaebbcc57b9 Mon Sep 17 00:00:00 2001
+From 2235eaefc638b0589ffb7f97ca254401763b0429 Mon Sep 17 00:00:00 2001
 From: charlotte bring-up <bringup@localhost>
 Date: Tue, 24 Nov 2026 00:48:12 +0800
-Subject: [PATCH 02/14] tty: serial: add uart_v500 serial console driver
+Subject: [PATCH 02/15] tty: serial: add uart_v500 serial console driver
 
 Add a driver for the Huawei V500 UART found on Kirin 9000C platforms.
 The controller is a simple 32-bit register UART (THR/RBR at +0x00, LSR at

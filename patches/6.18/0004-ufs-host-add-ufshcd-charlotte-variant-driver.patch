@@ -1,7 +1,7 @@
-From 808a143458aee66be0b32a5e21801f4581e952c8 Mon Sep 17 00:00:00 2001
+From 10e924def01d2ccf6a29a63f9e0c2b2c5020e634 Mon Sep 17 00:00:00 2001
 From: charlotte bring-up <bringup@localhost>
 Date: Tue, 24 Nov 2026 00:48:12 +0800
-Subject: [PATCH 04/14] ufs: host: add ufshcd-charlotte variant driver
+Subject: [PATCH 04/15] ufs: host: add ufshcd-charlotte variant driver
 
 Add the platform glue for the Kirin 9000C UFS host controller
 (compatible "hisilicon,hufs").  The mainline ufshcd core is reused; the

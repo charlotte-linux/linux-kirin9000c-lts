@@ -213,7 +213,7 @@ static int __init charlotte_deadman_init(void)
 
 	return 0;
 }
-subsys_initcall(charlotte_deadman_init);
+late_initcall(charlotte_deadman_init);
 
 MODULE_DESCRIPTION("HiSilicon Kirin 9000C WDT V500 deadman watchdog");
 MODULE_LICENSE("GPL");

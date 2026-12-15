@@ -1,7 +1,7 @@
-From 708f8ab6057cfcd3e4c70698f7b476d825661733 Mon Sep 17 00:00:00 2001
+From 3abece96d77552577a3cf37249a734f086ae9a35 Mon Sep 17 00:00:00 2001
 From: hisi-9000c buildbot <buildbot@localhost>
 Date: Sat, 5 Dec 2026 11:04:20 +0000
-Subject: [PATCH 11/14] pci: dwc: charlotte fix inbound DMA windows and BAR0
+Subject: [PATCH 11/15] pci: dwc: charlotte fix inbound DMA windows and BAR0
  relocation
 
 Use the working tree's inbound iATU windows for 4-16 GiB, keep the BAR0 relocation and the iATU diagnostics that the board needs, and record the outbound/inbound ATU state for debugging.

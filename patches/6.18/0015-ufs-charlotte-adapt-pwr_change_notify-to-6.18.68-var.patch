@@ -1,7 +1,7 @@
-From 7e284058ddd19668626e73a52622718f225268fc Mon Sep 17 00:00:00 2001
+From 425e7f4d8486e6a410c2816bf8b07111e7c84b1b Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Tue, 15 Dec 2026 10:11:39 +0800
-Subject: [PATCH] ufs: charlotte: adapt pwr_change_notify to 6.18.68
+Subject: [PATCH 15/15] ufs: charlotte: adapt pwr_change_notify to 6.18.68
  variant_ops API
 
 ---
