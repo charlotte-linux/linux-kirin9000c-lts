@@ -1,0 +1,164 @@
+From c670c2062eca0974bdc8a2784e5ef338d206cb17 Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 11:16:54 +0800
+Subject: [PATCH] efi/libstub: charlotte: preserve GOP across ExitBootServices
+ via kirin.keep_gop
+
+---
+ drivers/firmware/efi/libstub/fdt.c | 125 +++++++++++++++++++++++++++++
+ 1 file changed, 125 insertions(+)
+
+diff --git a/drivers/firmware/efi/libstub/fdt.c b/drivers/firmware/efi/libstub/fdt.c
+index b7a2d7aa6..518974f29 100644
+--- a/drivers/firmware/efi/libstub/fdt.c
++++ b/drivers/firmware/efi/libstub/fdt.c
+@@ -186,14 +186,125 @@ struct exit_boot_struct {
+ 	efi_memory_desc_t	*runtime_map;
+ 	int			runtime_entry_count;
+ 	void			*new_fdt_addr;
++	bool			keep_gop;
+ };
+ 
++#define KIRIN_EVENT_SIGNATURE	0x746E7665ULL /* 'e','v','n','t' */
++#define KIRIN_TPL_HIGH_LEVEL	31ULL
++
++struct kirin_efi_event_head {
++	u64		signature;
++	u32		type;
++	u32		signal_count;
++	void		*fwd_link;
++	void		*bwd_link;
++	u64		notify_tpl;
++	void		(__efiapi *notify_fn)(void *event, void *ctx);
++	void		*notify_ctx;
++	efi_guid_t	event_group;
++};
++
++static void __efiapi charlotte_empty_ebs_notify(void *event, void *ctx)
++{
++}
++
++static u32 charlotte_mem_type_of(u64 addr, struct efi_boot_memmap *map)
++{
++	unsigned long i;
++
++	for (i = 0; i + map->desc_size <= map->map_size; i += map->desc_size) {
++		efi_memory_desc_t *d = (void *)map->map + i;
++		u64 len = d->num_pages << EFI_PAGE_SHIFT;
++
++		if (addr >= d->phys_addr && addr < d->phys_addr + len)
++			return d->type;
++	}
++	return EFI_MAX_MEMORY_TYPE;
++}
++
++/*
++ * HiSilicon Kirin 9000C (Byosoft EDK II UEFI) registers a boot-time
++ * ExitBootServices() notification that powers down the onboard DPU/HDMI
++ * pipeline before handing off to Linux. Neutralise boot-services EBS handlers
++ * while keeping all EFI_RUNTIME_SERVICES_CODE handlers intact so the GOP
++ * framebuffer stays alive for earlycon=efifb / efifb without harming runtime
++ * services.
++ */
++static unsigned int charlotte_sweep_ebs_events(struct efi_boot_memmap *map,
++					       unsigned int *runtime_kept)
++{
++	static const efi_guid_t ebs_guid = EFI_GUID(0x27abf055, 0xb1b8, 0x4c26,
++						    0x80, 0x48, 0x74, 0x8f,
++						    0x37, 0xba, 0xa2, 0xdf);
++	unsigned long i;
++	unsigned int neutralised = 0;
++
++	*runtime_kept = 0;
++	if (!map || !map->desc_size)
++		return 0;
++
++	for (i = 0; i + map->desc_size <= map->map_size; i += map->desc_size) {
++		efi_memory_desc_t *d = (void *)map->map + i;
++		u64 size;
++		u64 *p, *end;
++
++		if (d->type != EFI_BOOT_SERVICES_DATA || !d->num_pages ||
++		    !d->phys_addr)
++			continue;
++
++		size = d->num_pages << EFI_PAGE_SHIFT;
++		if (size < sizeof(struct kirin_efi_event_head))
++			continue;
++
++		p = (u64 *)(uintptr_t)d->phys_addr;
++		end = (u64 *)(uintptr_t)(d->phys_addr + size -
++					 sizeof(struct kirin_efi_event_head));
++		for (; p <= end; p++) {
++			struct kirin_efi_event_head *e;
++			u32 htype;
++
++			if (*p != KIRIN_EVENT_SIGNATURE)
++				continue;
++
++			e = (struct kirin_efi_event_head *)p;
++			if (!e->notify_fn ||
++			    e->notify_fn == charlotte_empty_ebs_notify ||
++			    !e->notify_tpl ||
++			    e->notify_tpl > KIRIN_TPL_HIGH_LEVEL ||
++			    !e->fwd_link || !e->bwd_link ||
++			    efi_guidcmp(e->event_group, ebs_guid) != 0)
++				continue;
++
++			htype = charlotte_mem_type_of((u64)(uintptr_t)e->notify_fn,
++						      map);
++			if (htype == EFI_RUNTIME_SERVICES_CODE) {
++				(*runtime_kept)++;
++				continue;
++			}
++			if (htype != EFI_BOOT_SERVICES_CODE &&
++			    htype != EFI_LOADER_CODE)
++				continue;
++
++			e->notify_fn = charlotte_empty_ebs_notify;
++			neutralised++;
++		}
++	}
++
++	return neutralised;
++}
++
+ static efi_status_t exit_boot_func(struct efi_boot_memmap *map, void *priv)
+ {
+ 	struct exit_boot_struct *p = priv;
+ 
+ 	p->boot_memmap = map;
+ 
++	if (p->keep_gop) {
++		unsigned int kept = 0;
++
++		charlotte_sweep_ebs_events(map, &kept);
++	}
++
+ 	/*
+ 	 * Update the memory map with virtual addresses. The function will also
+ 	 * populate @runtime_map with copies of just the EFI_MEMORY_RUNTIME
+@@ -290,6 +401,20 @@ efi_status_t allocate_new_fdt_and_exit_boot(void *handle,
+ 	}
+ 
+ 	priv.new_fdt_addr = (void *)*new_fdt_addr;
++	priv.keep_gop = cmdline_ptr && strstr(cmdline_ptr, "kirin.keep_gop");
++
++	if (priv.keep_gop) {
++		struct efi_boot_memmap *probe_map;
++
++		if (efi_get_memory_map(&probe_map, false) == EFI_SUCCESS) {
++			unsigned int kept = 0, boot;
++
++			boot = charlotte_sweep_ebs_events(probe_map, &kept);
++			efi_bs_call(free_pool, probe_map);
++			efi_info("charlotte: neutralised %u boot-time EBS handlers (kept %u runtime)\n",
++				 boot, kept);
++		}
++	}
+ 
+ 	status = efi_exit_boot_services(handle, &priv, exit_boot_func);
+ 
+-- 
+2.56.1
+
