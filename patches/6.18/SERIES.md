@@ -27,6 +27,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0020` | `soc: charlotte: add FF-A IP regulators and CRGPERI peripheral clocks` | Local (Phase 1) |
 | `0021` | `gpio/i2c: charlotte: add HiV500 GPIO and I2C v400 master drivers` | Local (Phase 1) |
 | `0022` | `platform/thermal/dts: charlotte: add EC hub, on-die Tsense, and W515x Phase 1 DT` | Local (Phase 1) |
+| `0023` | `pci: charlotte: pulse POR_N on warm reboot and restrict FF-A release to rc1` | Local (Phase 1) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
