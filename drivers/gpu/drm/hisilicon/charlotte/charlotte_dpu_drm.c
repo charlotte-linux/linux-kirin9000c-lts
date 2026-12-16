@@ -25,6 +25,7 @@
 #include <linux/firmware/charlotte-ffa.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -169,6 +170,9 @@ struct charlotte_dpu {
 	wait_queue_head_t vsync_wq;
 	atomic64_t vsync_count;
 	atomic64_t flip_count;
+	u32 last_sync_us;
+	u32 last_blit_us;
+	u32 max_blit_us;
 	bool vblank_enabled;
 	bool blitted_on_vsync;
 
@@ -312,7 +316,8 @@ static inline void charlotte_dpu_blit_line_rb_swap(u8 *dst, const u8 *src,
 
 static void charlotte_dpu_shadow_blit(struct charlotte_dpu *dpu,
 				      struct drm_framebuffer *fb,
-				      struct drm_gem_dma_object *dma_obj)
+				      struct drm_gem_dma_object *dma_obj,
+				      bool wait_vsync)
 {
 	u32 copy_h, copy_bytes, y;
 	phys_addr_t paddr;
@@ -321,6 +326,7 @@ static void charlotte_dpu_shadow_blit(struct charlotte_dpu *dpu,
 	bool swap_rb = false;
 	const u8 *src;
 	u8 *dst;
+	u64 t0, t1;
 
 	if (!dpu->gop_vaddr)
 		return;
@@ -341,13 +347,14 @@ static void charlotte_dpu_shadow_blit(struct charlotte_dpu *dpu,
 	src_span = (size_t)copy_h * fb->pitches[0];
 
 	/*
-	 * Reading 8 MiB from WC (MT_NORMAL_NC) dma_obj->vaddr on ARM64 is
-	 * uncached (~120 ms/frame). Invalidating and reading via the cacheable
-	 * kernel linear map (phys_to_virt) into WC gop_vaddr takes <1 ms.
+	 * Invalidate CPU cache BEFORE waiting for VSYNC so 100% of the
+	 * vertical blanking window is spent on the <1 ms top-to-bottom copy.
 	 */
 	if (paddr && pfn_valid(PFN_DOWN(paddr)) &&
 	    pfn_valid(PFN_DOWN(paddr + src_span - 1))) {
+		t0 = ktime_get_ns();
 		dma_sync_single_for_cpu(dpu->dev, paddr, src_span, DMA_FROM_DEVICE);
+		dpu->last_sync_us = (u32)((ktime_get_ns() - t0) >> 10);
 		src = (const u8 *)phys_to_virt(paddr);
 		use_cached = true;
 	} else {
@@ -357,6 +364,18 @@ static void charlotte_dpu_shadow_blit(struct charlotte_dpu *dpu,
 	}
 	dst = (u8 *)dpu->gop_vaddr;
 
+	if (wait_vsync && dpu->dsi_irq > 0 && dpu->irq_requested &&
+	    drm_crtc_vblank_get(&dpu->crtc) == 0) {
+		s64 cur = atomic64_read(&dpu->vsync_count);
+
+		if (wait_event_timeout(dpu->vsync_wq,
+				       atomic64_read(&dpu->vsync_count) != cur,
+				       msecs_to_jiffies(25)) > 0)
+			dpu->blitted_on_vsync = true;
+		drm_crtc_vblank_put(&dpu->crtc);
+	}
+
+	t0 = ktime_get_ns();
 	if (swap_rb && !dpu->gop_is_iomem) {
 		if (fb->pitches[0] == dpu->gop_stride) {
 			charlotte_dpu_blit_line_rb_swap(dst, src, copy_h * copy_bytes);
@@ -385,6 +404,11 @@ static void charlotte_dpu_shadow_blit(struct charlotte_dpu *dpu,
 				       copy_bytes);
 		}
 	}
+
+	t1 = (ktime_get_ns() - t0) >> 10;
+	dpu->last_blit_us = (u32)t1;
+	if ((u32)t1 > dpu->max_blit_us)
+		dpu->max_blit_us = (u32)t1;
 
 	if (use_cached)
 		dma_sync_single_for_device(dpu->dev, paddr, src_span, DMA_FROM_DEVICE);
@@ -432,26 +456,10 @@ static void charlotte_dpu_plane_atomic_update(struct drm_plane *plane,
 	paddr = drm_fb_dma_get_gem_addr(fb, new_state, 0);
 
 	dpu->blitted_on_vsync = false;
-	if (dpu->hw_direct) {
+	if (dpu->hw_direct)
 		charlotte_dpu_hw_flip(dpu, fb, paddr);
-	} else {
-		/*
-		 * Sync shadow blit to hardware VSYNC start so the <1 ms top-to-bottom
-		 * copy runs inside VBLANK/top-of-frame and outruns the 16 ms HDMI scan
-		 * beam completely (tear-free 60.00 Hz).
-		 */
-		if (dpu->dsi_irq > 0 && dpu->irq_requested &&
-		    drm_crtc_vblank_get(&dpu->crtc) == 0) {
-			s64 cur = atomic64_read(&dpu->vsync_count);
-
-			if (wait_event_timeout(dpu->vsync_wq,
-					       atomic64_read(&dpu->vsync_count) != cur,
-					       msecs_to_jiffies(25)) > 0)
-				dpu->blitted_on_vsync = true;
-			drm_crtc_vblank_put(&dpu->crtc);
-		}
-		charlotte_dpu_shadow_blit(dpu, fb, dma_obj);
-	}
+	else
+		charlotte_dpu_shadow_blit(dpu, fb, dma_obj, true);
 
 	atomic64_inc(&dpu->flip_count);
 }
@@ -729,7 +737,7 @@ static ssize_t hw_state_show(struct device *dev, struct device_attribute *attr,
 
 	return sysfs_emit(buf,
 		"mode=%s probed_mask=%#x gop=%#llx (%ux%u stride=%u iomem=%d mapped=%d)\n"
-		"dsi_irq=%d irq_req=%d vsync_count=%lld flip_count=%lld\n"
+		"dsi_irq=%d irq_req=%d vsync_count=%lld flip_count=%lld sync_us=%u blit_us=%u max_blit_us=%u\n"
 		"dsi0: ldi_ctrl=%#x ldi_frm_msk=%#x vstate=%#x itf_ints=%#x itf_msk=%#x\n"
 		"glb0: r0=%#x r4=%#x dmc0: clksel=%#x clken=%#x cfg0=%#x\n"
 		"dm0: cmdnext=%#x layernum=%#x ovsize=%#x\n"
@@ -742,6 +750,7 @@ static ssize_t hw_state_show(struct device *dev, struct device_attribute *attr,
 		dpu->dsi_irq, dpu->irq_requested ? 1 : 0,
 		(long long)atomic64_read(&dpu->vsync_count),
 		(long long)atomic64_read(&dpu->flip_count),
+		dpu->last_sync_us, dpu->last_blit_us, dpu->max_blit_us,
 		dpu->snap_ldi_ctrl, dpu->snap_ldi_frm_msk, dpu->snap_vstate,
 		dpu->snap_itf_ints, dpu->snap_itf_msk,
 		dpu->snap_glb0_0, dpu->snap_glb0_4,
