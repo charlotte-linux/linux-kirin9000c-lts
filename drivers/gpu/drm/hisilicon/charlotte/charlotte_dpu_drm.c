@@ -23,6 +23,7 @@
 #include <linux/dma-mapping.h>
 #include <linux/errno.h>
 #include <linux/firmware/charlotte-ffa.h>
+#include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/ktime.h>
@@ -43,6 +44,7 @@
 #include <drm/drm_crtc_helper.h>
 #include <drm/drm_damage_helper.h>
 #include <drm/drm_drv.h>
+#include <drm/drm_edid.h>
 #include <drm/drm_encoder.h>
 #include <drm/drm_fb_dma_helper.h>
 #include <drm/drm_fbdev_dma.h>
@@ -764,11 +766,190 @@ static const struct drm_encoder_funcs charlotte_dpu_encoder_funcs = {
 	.destroy = drm_encoder_cleanup,
 };
 
+/* LT9611UX MIPI-DSI to HDMI 2.0 bridge EDID read (configured via DT phandle) */
+#define LT9611UX_EDID_LEN		256
+
+static int lt9611ux_i2c_write_byte(struct i2c_adapter *adap, u16 addr,
+				   u8 reg, u8 val)
+{
+	u8 buf[2] = { reg, val };
+	struct i2c_msg msg = {
+		.addr = addr,
+		.flags = 0,
+		.len = sizeof(buf),
+		.buf = buf,
+	};
+	int retry, ret = -EIO;
+
+	for (retry = 0; retry < 3; retry++) {
+		ret = i2c_transfer(adap, &msg, 1);
+		if (ret == 1)
+			return 0;
+	}
+	return ret < 0 ? ret : -EIO;
+}
+
+static int lt9611ux_i2c_read_byte(struct i2c_adapter *adap, u16 addr,
+				  u8 reg, u8 *val)
+{
+	struct i2c_msg msgs[2] = {
+		{
+			.addr = addr,
+			.flags = 0,
+			.len = 1,
+			.buf = &reg,
+		},
+		{
+			.addr = addr,
+			.flags = I2C_M_RD,
+			.len = 1,
+			.buf = val,
+		},
+	};
+	int retry, ret = -EIO;
+
+	for (retry = 0; retry < 3; retry++) {
+		ret = i2c_transfer(adap, msgs, 2);
+		if (ret == 2)
+			return 0;
+	}
+	return ret < 0 ? ret : -EIO;
+}
+
+static int charlotte_dpu_read_lt9611ux_edid(struct charlotte_dpu *dpu,
+					    u8 *buf, size_t len)
+{
+	struct device_node *bridge_np, *bus_np;
+	struct i2c_adapter *adap;
+	u32 reg_addr;
+	u16 addr;
+	size_t i;
+	int ret;
+
+	bridge_np = of_parse_phandle(dpu->dev->of_node,
+				     "hisilicon,edid-bridge", 0);
+	if (!bridge_np)
+		return -ENODEV;
+
+	if (!of_device_is_available(bridge_np) ||
+	    (!of_device_is_compatible(bridge_np, "lontium,lt9611ux") &&
+	     !of_device_is_compatible(bridge_np, "lontium,lt9611uxd")) ||
+	    of_property_read_u32(bridge_np, "reg", &reg_addr) ||
+	    reg_addr > 0x7f) {
+		of_node_put(bridge_np);
+		return -ENODEV;
+	}
+	addr = (u16)reg_addr;
+
+	bus_np = of_get_parent(bridge_np);
+	of_node_put(bridge_np);
+	if (!bus_np)
+		return -ENODEV;
+
+	adap = of_find_i2c_adapter_by_node(bus_np);
+	of_node_put(bus_np);
+	if (!adap)
+		return -EPROBE_DEFER;
+
+	/* Enable LT9611UX I2C register control */
+	ret = lt9611ux_i2c_write_byte(adap, addr, 0xff, 0x80);
+	if (ret)
+		goto out_put;
+	ret = lt9611ux_i2c_write_byte(adap, addr, 0xee, 0x01);
+	if (ret)
+		goto out_put;
+
+	/* Select EDID shadow FIFO bank 0xb0 and reset read pointer */
+	ret = lt9611ux_i2c_write_byte(adap, addr, 0xff, 0xb0);
+	if (ret)
+		goto out_disable;
+	ret = lt9611ux_i2c_write_byte(adap, addr, 0x0b, 0x10);
+	if (ret)
+		goto out_disable;
+	ret = lt9611ux_i2c_write_byte(adap, addr, 0xff, 0xb0);
+	if (ret)
+		goto out_disable;
+	ret = lt9611ux_i2c_write_byte(adap, addr, 0x0a, 0x00);
+	if (ret)
+		goto out_disable;
+
+	for (i = 0; i < len; i++) {
+		ret = lt9611ux_i2c_read_byte(adap, addr, 0xb0, &buf[i]);
+		if (ret)
+			goto out_disable;
+	}
+
+out_disable:
+	(void)lt9611ux_i2c_write_byte(adap, addr, 0xff, 0x80);
+	(void)lt9611ux_i2c_write_byte(adap, addr, 0xee, 0x00);
+out_put:
+	i2c_put_adapter(adap);
+	return ret;
+}
+
+static enum drm_mode_status
+charlotte_dpu_connector_mode_valid(struct drm_connector *connector,
+				   const struct drm_display_mode *mode)
+{
+	struct charlotte_dpu *dpu = to_charlotte_dpu(connector->dev);
+	int vrefresh = drm_mode_vrefresh(mode);
+
+	/*
+	 * UEFI configures DSI0 + LT9611UX PLL/PHY for the active GOP timing
+	 * (1920x1080@60). Restrict advertised modes to the active scanout
+	 * geometry while still exposing the full real EDID & physical size.
+	 */
+	if (mode->hdisplay != dpu->gop_width ||
+	    mode->vdisplay != dpu->gop_height)
+		return MODE_BAD;
+	if (vrefresh < 59 || vrefresh > 61)
+		return MODE_BAD;
+
+	return MODE_OK;
+}
+
 static int charlotte_dpu_connector_get_modes(struct drm_connector *connector)
 {
 	struct charlotte_dpu *dpu = to_charlotte_dpu(connector->dev);
 	struct drm_display_mode *mode;
+	u8 *raw_edid;
 	int count = 0;
+
+	raw_edid = kmalloc(LT9611UX_EDID_LEN, GFP_KERNEL);
+	if (raw_edid) {
+		if (charlotte_dpu_read_lt9611ux_edid(dpu, raw_edid,
+						     LT9611UX_EDID_LEN) == 0) {
+			const struct drm_edid *drm_edid;
+			size_t edid_size = (raw_edid[0x7e] == 0) ? 128 : LT9611UX_EDID_LEN;
+
+			drm_edid = drm_edid_alloc(raw_edid, edid_size);
+			if (drm_edid && drm_edid_valid(drm_edid)) {
+				drm_edid_connector_update(connector, drm_edid);
+				count = drm_edid_connector_add_modes(connector);
+				dev_info_once(dpu->dev,
+					      "LT9611UX HDMI EDID loaded (%ux%u mm, %d raw modes)\n",
+					      connector->display_info.width_mm,
+					      connector->display_info.height_mm,
+					      count);
+			}
+			drm_edid_free(drm_edid);
+		}
+		kfree(raw_edid);
+	}
+
+	/* Ensure at least one valid mode matching UEFI GOP scanout exists */
+	if (count > 0) {
+		bool has_gop_mode = false;
+
+		list_for_each_entry(mode, &connector->probed_modes, head) {
+			if (charlotte_dpu_connector_mode_valid(connector, mode) == MODE_OK) {
+				has_gop_mode = true;
+				break;
+			}
+		}
+		if (has_gop_mode)
+			return count;
+	}
 
 	mode = drm_cvt_mode(connector->dev, dpu->gop_width, dpu->gop_height,
 			    60, false, false, false);
@@ -783,6 +964,7 @@ static int charlotte_dpu_connector_get_modes(struct drm_connector *connector)
 
 static const struct drm_connector_helper_funcs charlotte_dpu_connector_helper_funcs = {
 	.get_modes = charlotte_dpu_connector_get_modes,
+	.mode_valid = charlotte_dpu_connector_mode_valid,
 };
 
 static enum drm_connector_status

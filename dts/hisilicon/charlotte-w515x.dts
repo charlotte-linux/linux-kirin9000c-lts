@@ -167,6 +167,7 @@
 		media1-supply = <&reg_media1_subsys>;
 		vivobus-supply = <&reg_vivobus>;
 		dss-supply = <&reg_dsssubsys>;
+		hisilicon,edid-bridge = <&lt9611ux>;
 		status = "okay";
 	};
 
@@ -340,7 +341,11 @@
 				   <0xff800704 0xff801704 1>;
 		#address-cells = <1>;
 		#size-cells = <0>;
-		/* Lontium LT9611UX HDMI 2.0 bridge sits at 0x2b (wired in Phase 2) */
+
+		lt9611ux: hdmi-bridge@2b {
+			compatible = "lontium,lt9611ux";
+			reg = <0x2b>;
+		};
 	};
 
 	i2c6: i2c@ff88e000 {
