@@ -91,6 +91,8 @@ static const struct regulator_ops charlotte_ip_reg_ops = {
 	.is_enabled = charlotte_ip_reg_is_enabled,
 };
 
+static struct charlotte_ip_reg *g_charlotte_ip_regs[32];
+
 static int charlotte_ip_reg_register_child(struct device *dev,
 					   struct device_node *child)
 {
@@ -151,6 +153,9 @@ static int charlotte_ip_reg_register_child(struct device *dev,
 		return ret;
 	}
 
+	if (reg_id < ARRAY_SIZE(g_charlotte_ip_regs))
+		g_charlotte_ip_regs[reg_id] = sreg;
+
 	dev_info(dev, "registered IP regulator %s (id=%#x, boot_on=%d)\n",
 		 sreg->rdesc.name, reg_id, sreg->enabled);
 	return 0;
@@ -173,12 +178,28 @@ static int charlotte_ip_reg_test_domain(u32 reg_id, int *on_ret, int *off_ret)
 static ssize_t self_test_show(struct device *dev,
 			      struct device_attribute *attr, char *buf)
 {
-	int g3d_on, g3d_off, asp_on, asp_off;
+	int g3d_on = 0, g3d_off = 0, asp_on = 0, asp_off = 0;
+	bool g3d_busy = g_charlotte_ip_regs[0x0d] && g_charlotte_ip_regs[0x0d]->enabled;
+	bool asp_busy = g_charlotte_ip_regs[0x0c] && g_charlotte_ip_regs[0x0c]->enabled;
+	ssize_t len = 0;
 
-	charlotte_ip_reg_test_domain(0x0d, &g3d_on, &g3d_off);
-	charlotte_ip_reg_test_domain(0x0c, &asp_on, &asp_off);
-	return sysfs_emit(buf, "g3d(0x0d): on=%d off=%d\nasp(0x0c): on=%d off=%d\n",
-			  g3d_on, g3d_off, asp_on, asp_off);
+	if (g3d_busy) {
+		len += sysfs_emit_at(buf, len, "g3d(0x0d): busy (skipped)\n");
+	} else {
+		charlotte_ip_reg_test_domain(0x0d, &g3d_on, &g3d_off);
+		len += sysfs_emit_at(buf, len, "g3d(0x0d): on=%d off=%d\n",
+				     g3d_on, g3d_off);
+	}
+
+	if (asp_busy) {
+		len += sysfs_emit_at(buf, len, "asp(0x0c): busy (skipped)\n");
+	} else {
+		charlotte_ip_reg_test_domain(0x0c, &asp_on, &asp_off);
+		len += sysfs_emit_at(buf, len, "asp(0x0c): on=%d off=%d\n",
+				     asp_on, asp_off);
+	}
+
+	return len;
 }
 static DEVICE_ATTR_RO(self_test);
 
