@@ -411,6 +411,7 @@
 /* Onboard ASMedia ASM1064 SATA AHCI controller on PCIe0 */
 &pcie0 {
 	/delete-property/ perst-gpio;
+	power-gpios = <&gpio1 2 GPIO_ACTIVE_HIGH>;
 	reset-gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
 	status = "okay";
 };

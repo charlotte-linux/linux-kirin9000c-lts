@@ -45,6 +45,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0038` | `drm/charlotte: clone UEFI reg cmdlist without fastboot debug bit, add VACT0_START sync and default direct-cmdlist` | Local (Phase 2C/Sync) |
 | `0039` | `drm/charlotte: force opaque XBGR8888/XRGB8888 on primary plane to eliminate OV alpha blending artifact` | Local (Phase 2C/Alpha) |
 | `0040` | `pci: charlotte: clear LTSSM before PHY init and retry PERST# on warm-reboot link stall` | Local (Phase 4/SATA) |
+| `0041` | `pci: charlotte: add PCIe0 power-gpios, clean shutdown teardown, and sysfs diag` | Local (Phase 4/SATA) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
