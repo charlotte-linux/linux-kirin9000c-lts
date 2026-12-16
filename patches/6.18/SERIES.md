@@ -49,6 +49,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0042` | `pci: charlotte: enable FF-A TBU bypass on PCIe0 (rc0) for ASM1064 SATA DMA` | Local (Phase 4/SATA) |
 | `0043` | `pci: charlotte: force Gen3 speed retrain before PCI enumeration to prevent mid-probe BAR wipe` | Local (Phase 4/SATA) |
 | `0044` | `ASoC: hisilicon: add Kirin 9000C W515x ASP DMAC/AXI2TDM, Conexant CX11880 codec, and machine drivers` | Local (Phase 4B/Audio) |
+| `0045` | `pci: charlotte: add deferred link-up poll and PCI bus auto-rescan for slow ASM1064 wake` | Local (Phase 4C/SATA) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
