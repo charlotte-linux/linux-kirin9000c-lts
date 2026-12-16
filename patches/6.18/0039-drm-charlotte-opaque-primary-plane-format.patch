@@ -1,0 +1,26 @@
+diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+index de1ccb1..7f03102 100644
+--- a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
++++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+@@ -331,14 +331,17 @@ static int charlotte_dpu_plane_atomic_check(struct drm_plane *plane,
+ 
+ static u32 drm_fmt_to_sdma(u32 fourcc)
+ {
++	/*
++	 * Primary fullscreen scanout plane is always opaque: force XRGB/XBGR
++	 * so DPU v700 OV (layer_ov_mode=0x18000020, bg=0x0) never alpha-blends
++	 * software cursor or Electron pixels with alpha < 255 against black.
++	 */
+ 	switch (fourcc) {
+-	case DRM_FORMAT_ARGB8888:
+-		return SDMA_FMT_ARGB_8888;
+ 	case DRM_FORMAT_XBGR8888:
+-		return SDMA_FMT_XBGR_8888;
+ 	case DRM_FORMAT_ABGR8888:
+-		return SDMA_FMT_ABGR_8888;
++		return SDMA_FMT_XBGR_8888;
+ 	case DRM_FORMAT_XRGB8888:
++	case DRM_FORMAT_ARGB8888:
+ 	default:
+ 		return SDMA_FMT_XRGB_8888;
+ 	}
