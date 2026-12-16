@@ -1,0 +1,443 @@
+diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+index 9d7ba45..de1ccb1 100644
+--- a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
++++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+@@ -152,6 +152,12 @@ static bool direct_scanout = true;
+ module_param(direct_scanout, bool, 0644);
+ MODULE_PARM_DESC(direct_scanout, "Attempt direct DPU DM hardware pageflip when live UEFI layer is matched");
+ 
++enum charlotte_flip_mode {
++	FLIP_MODE_VACT0 = 0,
++	FLIP_MODE_VSYNC2 = 1,
++	FLIP_MODE_VSYNC1 = 2,
++};
++
+ struct charlotte_dpu {
+ 	struct drm_device drm;
+ 	struct device *dev;
+@@ -174,6 +180,9 @@ struct charlotte_dpu {
+ 	/* Detected live DPU DM scene/layer & DACC cmdlist engine */
+ 	bool hw_direct;
+ 	bool cmdlist_ready;
++	bool clear_fastboot_dbg;
++	bool vstate_guard;
++	enum charlotte_flip_mode flip_mode;
+ 	u32 active_dm_off;
+ 	u32 active_scene;
+ 	u32 active_layer;
+@@ -184,9 +193,16 @@ struct charlotte_dpu {
+ 	bool uefi_hdr2_valid;
+ 	void *cmd_buf[CMDLIST_SLOTS];
+ 	dma_addr_t cmd_dma[CMDLIST_SLOTS];
++	void *reg_cmd_buf;
++	dma_addr_t reg_cmd_dma;
++	u32 reg_cmd_items;
+ 	u32 cmd_slot;
+ 	dma_addr_t last_fb_paddr;
+ 	u32 last_fb_fourcc;
++	u32 pending_paddr;
++	u32 flip_latched_frames;
++	u32 flip_wait_frames;
++	struct drm_pending_vblank_event *pending_event;
+ 	u32 last_test_live_addrl;
+ 	u32 last_test_curad;
+ 	u32 last_test_ints;
+@@ -217,7 +233,9 @@ struct charlotte_dpu {
+ 
+ 	spinlock_t irq_lock;
+ 	wait_queue_head_t vsync_wq;
++	wait_queue_head_t vact0_wq;
+ 	atomic64_t vsync_count;
++	atomic64_t vact0_count;
+ 	atomic64_t flip_count;
+ 	u32 last_sync_us;
+ 	u32 last_blit_us;
+@@ -475,16 +493,58 @@ static void charlotte_dpu_commit_cmdlist_addr(struct charlotte_dpu *dpu,
+ 	dpu_writel(dpu, DPU_DMC_CTL_ST_FRM_SEL0(0), 0);
+ }
+ 
++static void charlotte_dpu_update_reg_cmd_dbg(struct charlotte_dpu *dpu)
++{
++	u32 i;
++	u32 *items;
++
++	if (!dpu->reg_cmd_buf || !dpu->reg_cmd_items)
++		return;
++
++	items = (u32 *)((u8 *)dpu->reg_cmd_buf + sizeof(struct charlotte_cmd_header));
++	for (i = 0; i < dpu->reg_cmd_items; i++) {
++		u32 w0 = items[i * 4 + 0];
++		u32 addr0 = (w0 & 0x3ffffU) << 2;
++		u32 addr1 = addr0 + (((w0 >> 18) & 0x3fU) << 2);
++		u32 addr2 = addr0 + (((w0 >> 24) & 0x3fU) << 2);
++		u32 cnt = (w0 >> 30) & 0x3U;
++		u32 dbg_val = dpu->clear_fastboot_dbg ? 0 : BIT(10);
++
++		if (addr0 == DPU_DPP0_REG_CTRL_DEBUG || addr0 == DPU_ITF_CH0_REG_CTRL_DEBUG)
++			items[i * 4 + 1] = (items[i * 4 + 1] & ~BIT(10)) | dbg_val;
++		if (cnt >= 1 && (addr1 == DPU_DPP0_REG_CTRL_DEBUG || addr1 == DPU_ITF_CH0_REG_CTRL_DEBUG))
++			items[i * 4 + 2] = (items[i * 4 + 2] & ~BIT(10)) | dbg_val;
++		if (cnt >= 2 && (addr2 == DPU_DPP0_REG_CTRL_DEBUG || addr2 == DPU_ITF_CH0_REG_CTRL_DEBUG))
++			items[i * 4 + 3] = (items[i * 4 + 3] & ~BIT(10)) | dbg_val;
++	}
++	dma_wmb();
++}
++
+ static void charlotte_dpu_hw_flip_raw(struct charlotte_dpu *dpu,
+ 				      dma_addr_t paddr, u32 stride, u32 fourcc)
+ {
+ 	u32 slot, fmt, dma_sel, bot_crop, addrh;
+ 	struct charlotte_cmd_header *hdr;
++	unsigned long flags;
+ 	u32 *payload;
+ 
+ 	if (!dpu->cmdlist_ready || !paddr)
+ 		return;
+ 
++	/*
++	 * Match vendor video_panel_wait_vactive(): avoid programming
++	 * DPU_DM_CMDLIST_ADDR0 right inside VSW/VBP while DACC is fetching
++	 * the previous frame's cmdlist.
++	 */
++	if (dpu->vstate_guard && dpu->irq_requested &&
++	    (dpu_readl(dpu, DPU_DSI0_VSTATE) & 0x6U)) {
++		s64 vcur = atomic64_read(&dpu->vact0_count);
++
++		wait_event_timeout(dpu->vact0_wq,
++				   atomic64_read(&dpu->vact0_count) != vcur,
++				   msecs_to_jiffies(3));
++	}
++
+ 	slot = (dpu->cmd_slot + 1) & (CMDLIST_SLOTS - 1);
+ 	dpu->cmd_slot = slot;
+ 
+@@ -493,7 +553,9 @@ static void charlotte_dpu_hw_flip_raw(struct charlotte_dpu *dpu,
+ 
+ 	if (dpu->uefi_hdr_valid) {
+ 		hdr->cmd_flag = dpu->uefi_hdr.cmd_flag & ~BIT(0);
+-		hdr->next_list = dpu->uefi_hdr.next_list;
++		hdr->next_list = dpu->reg_cmd_buf ?
++				 lower_32_bits(dpu->reg_cmd_dma) :
++				 dpu->uefi_hdr.next_list;
+ 		hdr->total_items = dpu->uefi_hdr.total_items;
+ 	} else {
+ 		hdr->cmd_flag = CMDLIST_HDR_FLAG_TRANSPORT;
+@@ -523,8 +585,14 @@ static void charlotte_dpu_hw_flip_raw(struct charlotte_dpu *dpu,
+ 	payload[DM_LAYER_START_ADDR0_L_OFF(0) / 4] = lower_32_bits(paddr);
+ 	payload[DM_LAYER_STRIDE0_OFF(0) / 4] = stride;
+ 
++	spin_lock_irqsave(&dpu->drm.event_lock, flags);
+ 	dpu->last_fb_paddr = paddr;
+ 	dpu->last_fb_fourcc = fourcc;
++	dpu->pending_paddr = lower_32_bits(paddr);
++	dpu->flip_latched_frames = 0;
++	dpu->flip_wait_frames = 0;
++	spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
++
+ 	charlotte_dpu_commit_cmdlist_addr(dpu, lower_32_bits(dpu->cmd_dma[slot]));
+ }
+ 
+@@ -591,9 +659,9 @@ static int charlotte_dpu_enable_vblank(struct drm_crtc *crtc)
+ 		return -EOPNOTSUPP;
+ 
+ 	spin_lock_irqsave(&dpu->irq_lock, flags);
+-	dpu_writel(dpu, DPU_DSI0_CPU_ITF_INTS, DSI_INT_VSYNC);
++	dpu_writel(dpu, DPU_DSI0_CPU_ITF_INTS, DSI_INT_VSYNC | DSI_INT_VACT0_START);
+ 	msk = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INT_MSK);
+-	msk &= ~DSI_INT_VSYNC;
++	msk &= ~(DSI_INT_VSYNC | DSI_INT_VACT0_START);
+ 	dpu_writel(dpu, DPU_DSI0_CPU_ITF_INT_MSK, msk);
+ 	dpu->vblank_enabled = true;
+ 	spin_unlock_irqrestore(&dpu->irq_lock, flags);
+@@ -611,7 +679,7 @@ static void charlotte_dpu_disable_vblank(struct drm_crtc *crtc)
+ 
+ 	spin_lock_irqsave(&dpu->irq_lock, flags);
+ 	msk = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INT_MSK);
+-	msk |= DSI_INT_VSYNC;
++	msk |= (DSI_INT_VSYNC | DSI_INT_VACT0_START);
+ 	dpu_writel(dpu, DPU_DSI0_CPU_ITF_INT_MSK, msk);
+ 	dpu->vblank_enabled = false;
+ 	spin_unlock_irqrestore(&dpu->irq_lock, flags);
+@@ -632,10 +700,19 @@ static void charlotte_dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 	if (!dpu->blitted_on_vsync &&
+ 	    dpu->dsi_irq > 0 && dpu->irq_requested &&
+ 	    atomic64_read(&dpu->vsync_count) > 0 &&
+-	    drm_crtc_vblank_get(crtc) == 0)
+-		drm_crtc_arm_vblank_event(crtc, event);
+-	else
++	    drm_crtc_vblank_get(crtc) == 0) {
++		if (dpu->hw_direct && dpu->flip_mode != FLIP_MODE_VSYNC1) {
++			if (dpu->pending_event) {
++				drm_crtc_send_vblank_event(crtc, dpu->pending_event);
++				drm_crtc_vblank_put(crtc);
++			}
++			dpu->pending_event = event;
++		} else {
++			drm_crtc_arm_vblank_event(crtc, event);
++		}
++	} else {
+ 		drm_crtc_send_vblank_event(crtc, event);
++	}
+ 	dpu->blitted_on_vsync = false;
+ 	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
+ }
+@@ -649,6 +726,16 @@ static void charlotte_dpu_crtc_atomic_enable(struct drm_crtc *crtc,
+ static void charlotte_dpu_crtc_atomic_disable(struct drm_crtc *crtc,
+ 					      struct drm_atomic_state *state)
+ {
++	struct charlotte_dpu *dpu = to_charlotte_dpu(crtc->dev);
++	unsigned long flags;
++
++	spin_lock_irqsave(&crtc->dev->event_lock, flags);
++	if (dpu->pending_event) {
++		drm_crtc_send_vblank_event(crtc, dpu->pending_event);
++		dpu->pending_event = NULL;
++		drm_crtc_vblank_put(crtc);
++	}
++	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
+ 	drm_crtc_vblank_off(crtc);
+ }
+ 
+@@ -716,7 +803,7 @@ static const struct drm_mode_config_funcs charlotte_dpu_mode_config_funcs = {
+ 	.atomic_commit = drm_atomic_helper_commit,
+ };
+ 
+-/* DSI0 VSYNC ISR */
++/* DSI0 VSYNC & VACT0_START ISR */
+ static irqreturn_t charlotte_dpu_dsi_isr(int irq, void *dev_id)
+ {
+ 	struct charlotte_dpu *dpu = dev_id;
+@@ -730,9 +817,49 @@ static irqreturn_t charlotte_dpu_dsi_isr(int irq, void *dev_id)
+ 	dpu_writel(dpu, DPU_DSI0_CPU_ITF_INTS, ints);
+ 
+ 	if (ints & DSI_INT_VSYNC) {
++		unsigned long flags;
++
+ 		atomic64_inc(&dpu->vsync_count);
+ 		wake_up_all(&dpu->vsync_wq);
+ 		drm_crtc_handle_vblank(&dpu->crtc);
++
++		spin_lock_irqsave(&dpu->drm.event_lock, flags);
++		if (dpu->pending_event) {
++			u32 live_addrl = dpu_readl(dpu, DPU_DM_SCENE0_OFF +
++						   DM_LAYER_START_ADDR0_L_OFF(0));
++			dpu->flip_wait_frames++;
++			if (!dpu->pending_paddr || live_addrl == dpu->pending_paddr)
++				dpu->flip_latched_frames++;
++
++			if (dpu->flip_mode == FLIP_MODE_VSYNC2 &&
++			    (dpu->flip_latched_frames >= 2 || dpu->flip_wait_frames >= 4)) {
++				drm_crtc_send_vblank_event(&dpu->crtc, dpu->pending_event);
++				dpu->pending_event = NULL;
++				drm_crtc_vblank_put(&dpu->crtc);
++			}
++		}
++		spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
++	}
++
++	if (ints & DSI_INT_VACT0_START) {
++		unsigned long flags;
++
++		atomic64_inc(&dpu->vact0_count);
++		wake_up_all(&dpu->vact0_wq);
++
++		spin_lock_irqsave(&dpu->drm.event_lock, flags);
++		if (dpu->pending_event && dpu->flip_mode == FLIP_MODE_VACT0) {
++			u32 live_addrl = dpu_readl(dpu, DPU_DM_SCENE0_OFF +
++						   DM_LAYER_START_ADDR0_L_OFF(0));
++			if (!dpu->pending_paddr ||
++			    live_addrl == dpu->pending_paddr ||
++			    dpu->flip_wait_frames >= 3) {
++				drm_crtc_send_vblank_event(&dpu->crtc, dpu->pending_event);
++				dpu->pending_event = NULL;
++				drm_crtc_vblank_put(&dpu->crtc);
++			}
++		}
++		spin_unlock_irqrestore(&dpu->drm.event_lock, flags);
+ 	}
+ 	return IRQ_HANDLED;
+ }
+@@ -830,14 +957,27 @@ static ssize_t probe_stage_store(struct device *dev,
+ }
+ static DEVICE_ATTR_WO(probe_stage);
+ 
++static const char *charlotte_flip_mode_name(enum charlotte_flip_mode mode)
++{
++	switch (mode) {
++	case FLIP_MODE_VACT0:
++		return "vact0";
++	case FLIP_MODE_VSYNC2:
++		return "vsync2";
++	case FLIP_MODE_VSYNC1:
++	default:
++		return "vsync1";
++	}
++}
++
+ static ssize_t hw_state_show(struct device *dev, struct device_attribute *attr,
+ 			     char *buf)
+ {
+ 	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
+ 
+ 	return sysfs_emit(buf,
+-		"mode=%s probed_mask=%#x gop=%#llx (%ux%u stride=%u iomem=%d mapped=%d)\n"
+-		"dsi_irq=%d irq_req=%d vsync_count=%lld flip_count=%lld sync_us=%u blit_us=%u max_blit_us=%u\n"
++		"mode=%s flip_mode=%s clear_fb_dbg=%d vstate_guard=%d probed_mask=%#x gop=%#llx (%ux%u stride=%u iomem=%d mapped=%d)\n"
++		"dsi_irq=%d irq_req=%d vsync_count=%lld vact0_count=%lld flip_count=%lld sync_us=%u blit_us=%u max_blit_us=%u\n"
+ 		"dsi0: ldi_ctrl=%#x ldi_frm_msk=%#x vstate=%#x itf_ints=%#x itf_msk=%#x\n"
+ 		"glb0: r0=%#x r4=%#x dmc0: clksel=%#x clken=%#x cfg0=%#x\n"
+ 		"dm0: cmdnext=%#x layernum=%#x ovsize=%#x\n"
+@@ -845,15 +985,19 @@ static ssize_t hw_state_show(struct device *dev, struct device_attribute *attr,
+ 		"cmdlist_live: ready=%d ch0_ctrl=%#x ch0_st=%#x staad=%#x curad=%#x ints=%#x same_byp=%#x live_addrl=%#x\n"
+ 		"dbcu_live: axi_sel=%#x mmu0=%#x mmu56=%#x dpp0_dbg=%#x itf0_dbg=%#x\n"
+ 		"uefi_hdr(%d): flag=%#x next=%#x items=%#x list=%#x\n"
+-		"uefi_hdr2(%d): flag=%#x next=%#x items=%#x list=%#x\n"
++		"uefi_hdr2(%d): flag=%#x next=%#x items=%#x list=%#x reg_cmd_dma=%#llx items=%u\n"
+ 		"cmd_dma0=%#llx last_fb=%#llx fourcc=%#x test(live=%#x curad=%#x ints=%#x vsync_d=%lld)\n",
+ 		dpu->hw_direct ? "direct-cmdlist" : "gop-shadow",
++		charlotte_flip_mode_name(dpu->flip_mode),
++		dpu->clear_fastboot_dbg ? 1 : 0,
++		dpu->vstate_guard ? 1 : 0,
+ 		dpu->probed_mask,
+ 		(unsigned long long)dpu->gop_base, dpu->gop_width,
+ 		dpu->gop_height, dpu->gop_stride,
+ 		dpu->gop_is_iomem ? 1 : 0, dpu->gop_vaddr ? 1 : 0,
+ 		dpu->dsi_irq, dpu->irq_requested ? 1 : 0,
+ 		(long long)atomic64_read(&dpu->vsync_count),
++		(long long)atomic64_read(&dpu->vact0_count),
+ 		(long long)atomic64_read(&dpu->flip_count),
+ 		dpu->last_sync_us, dpu->last_blit_us, dpu->max_blit_us,
+ 		dpu->snap_ldi_ctrl, dpu->snap_ldi_frm_msk, dpu->snap_vstate,
+@@ -885,6 +1029,7 @@ static ssize_t hw_state_show(struct device *dev, struct device_attribute *attr,
+ 		dpu->uefi_hdr2_valid ? 1 : 0,
+ 		dpu->uefi_hdr2.cmd_flag, dpu->uefi_hdr2.next_list,
+ 		dpu->uefi_hdr2.total_items, dpu->uefi_hdr2.list_addr,
++		(unsigned long long)dpu->reg_cmd_dma, dpu->reg_cmd_items,
+ 		(unsigned long long)dpu->cmd_dma[0],
+ 		(unsigned long long)dpu->last_fb_paddr,
+ 		dpu->last_fb_fourcc,
+@@ -979,10 +1124,55 @@ static ssize_t hw_direct_store(struct device *dev, struct device_attribute *attr
+ }
+ static DEVICE_ATTR_RW(hw_direct);
+ 
++static ssize_t flip_mode_show(struct device *dev, struct device_attribute *attr,
++			      char *buf)
++{
++	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
++
++	return sysfs_emit(buf, "%s (clear_fb_dbg=%d vstate_guard=%d)\n",
++			  charlotte_flip_mode_name(dpu->flip_mode),
++			  dpu->clear_fastboot_dbg ? 1 : 0,
++			  dpu->vstate_guard ? 1 : 0);
++}
++
++static ssize_t flip_mode_store(struct device *dev, struct device_attribute *attr,
++			       const char *buf, size_t count)
++{
++	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
++
++	if (sysfs_streq(buf, "vact0")) {
++		dpu->flip_mode = FLIP_MODE_VACT0;
++	} else if (sysfs_streq(buf, "vsync2")) {
++		dpu->flip_mode = FLIP_MODE_VSYNC2;
++	} else if (sysfs_streq(buf, "vsync1")) {
++		dpu->flip_mode = FLIP_MODE_VSYNC1;
++	} else if (sysfs_streq(buf, "fb_dbg0")) {
++		dpu->clear_fastboot_dbg = true;
++		charlotte_dpu_update_reg_cmd_dbg(dpu);
++	} else if (sysfs_streq(buf, "fb_dbg1")) {
++		dpu->clear_fastboot_dbg = false;
++		charlotte_dpu_update_reg_cmd_dbg(dpu);
++	} else if (sysfs_streq(buf, "guard0")) {
++		dpu->vstate_guard = false;
++	} else if (sysfs_streq(buf, "guard1")) {
++		dpu->vstate_guard = true;
++	} else {
++		return -EINVAL;
++	}
++
++	dev_info(dev, "flip_mode=%s clear_fb_dbg=%d vstate_guard=%d\n",
++		 charlotte_flip_mode_name(dpu->flip_mode),
++		 dpu->clear_fastboot_dbg ? 1 : 0,
++		 dpu->vstate_guard ? 1 : 0);
++	return count;
++}
++static DEVICE_ATTR_RW(flip_mode);
++
+ static struct attribute *charlotte_dpu_attrs[] = {
+ 	&dev_attr_hw_state.attr,
+ 	&dev_attr_probe_stage.attr,
+ 	&dev_attr_hw_direct.attr,
++	&dev_attr_flip_mode.attr,
+ 	NULL,
+ };
+ ATTRIBUTE_GROUPS(charlotte_dpu);
+@@ -1018,6 +1208,10 @@ static int charlotte_dpu_probe(struct platform_device *pdev)
+ 	drm = &dpu->drm;
+ 	spin_lock_init(&dpu->irq_lock);
+ 	init_waitqueue_head(&dpu->vsync_wq);
++	init_waitqueue_head(&dpu->vact0_wq);
++	dpu->clear_fastboot_dbg = true;
++	dpu->vstate_guard = true;
++	dpu->flip_mode = FLIP_MODE_VACT0;
+ 	platform_set_drvdata(pdev, dpu);
+ 
+ 	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(32));
+@@ -1093,13 +1287,31 @@ static int charlotte_dpu_probe(struct platform_device *pdev)
+ 			}
+ 			if (dpu->uefi_hdr_valid &&
+ 			    dpu->uefi_hdr.next_list >= 0x10000000U) {
+-				void *hdr2 = memremap(dpu->uefi_hdr.next_list, 64,
++				void *hdr2 = memremap(dpu->uefi_hdr.next_list, 512,
+ 						      MEMREMAP_WC | MEMREMAP_WT | MEMREMAP_WB);
+ 				if (hdr2) {
+ 					memcpy(&dpu->uefi_hdr2, hdr2, sizeof(dpu->uefi_hdr2));
+-					memunmap(hdr2);
+-					if ((dpu->uefi_hdr2.cmd_flag >> 24) == 0xa5)
++					if ((dpu->uefi_hdr2.cmd_flag >> 24) == 0xa5) {
++						u32 n_items = dpu->uefi_hdr2.total_items & 0x3fffU;
++
+ 						dpu->uefi_hdr2_valid = true;
++						if (n_items > 0 && n_items <= 30) {
++							dpu->reg_cmd_buf = dmam_alloc_coherent(
++								dev, CMDLIST_SLOT_SIZE,
++								&dpu->reg_cmd_dma, GFP_KERNEL);
++							if (dpu->reg_cmd_buf) {
++								struct charlotte_cmd_header *rh = dpu->reg_cmd_buf;
++								size_t copy_sz = sizeof(*rh) + n_items * 16;
++
++								memcpy(dpu->reg_cmd_buf, hdr2, copy_sz);
++								rh->cmd_flag &= ~BIT(0);
++								rh->list_addr = lower_32_bits(dpu->reg_cmd_dma + sizeof(*rh));
++								dpu->reg_cmd_items = n_items;
++								charlotte_dpu_update_reg_cmd_dbg(dpu);
++							}
++						}
++					}
++					memunmap(hdr2);
+ 				}
+ 			}
+ 		}
+@@ -1114,13 +1326,20 @@ static int charlotte_dpu_probe(struct platform_device *pdev)
+ 				break;
+ 			}
+ 		}
++		dpu->active_dm_off = DPU_DM_SCENE0_OFF;
++		dpu->active_scene = 0;
++		dpu->active_layer = 0;
++		dpu->hw_direct = dpu->cmdlist_ready && direct_scanout;
+ 		dev_info(dev,
+-			 "cmdlist init: ready=%d dma0=%#llx uefi_hdr(%d: flag=%#x next=%#x items=%#x list=%#x)\n",
++			 "cmdlist init: ready=%d direct=%d dma0=%#llx reg_dma=%#llx(%u) uefi_hdr(%d: flag=%#x next=%#x items=%#x)\n",
+ 			 dpu->cmdlist_ready ? 1 : 0,
++			 dpu->hw_direct ? 1 : 0,
+ 			 (unsigned long long)dpu->cmd_dma[0],
++			 (unsigned long long)dpu->reg_cmd_dma,
++			 dpu->reg_cmd_items,
+ 			 dpu->uefi_hdr_valid ? 1 : 0,
+ 			 dpu->uefi_hdr.cmd_flag, dpu->uefi_hdr.next_list,
+-			 dpu->uefi_hdr.total_items, dpu->uefi_hdr.list_addr);
++			 dpu->uefi_hdr.total_items);
+ 	}
+ 
+ 	if (dpu->gop_base && dpu->gop_size) {
