@@ -1,0 +1,103 @@
+From 7481d765230dfbf69f4fdeff17a3783240e57058 Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:21:29 +0800
+Subject: [PATCH] pci: charlotte: force Gen3 speed retrain before PCI
+ enumeration to prevent mid-probe BAR wipe
+
+---
+ drivers/pci/controller/dwc/pcie-charlotte.c | 71 ++++++++++++++++++++-
+ 1 file changed, 70 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
+index b90b3a01e..53313f8fe 100644
+--- a/drivers/pci/controller/dwc/pcie-charlotte.c
++++ b/drivers/pci/controller/dwc/pcie-charlotte.c
+@@ -691,6 +691,73 @@ static int clt_wait_link_stable(struct dw_pcie *pci)
+ 	return clt_link_up(pci);
+ }
+ 
++static void clt_retrain_to_max_speed(struct dw_pcie *pci)
++{
++	u8 pcie_cap;
++	u16 aer_cap, lnksta, lnkctl;
++	u32 val, speed;
++	int i, stable = 0;
++
++	pcie_cap = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
++	if (!pcie_cap)
++		return;
++
++	lnksta = dw_pcie_readw_dbi(pci, pcie_cap + PCI_EXP_LNKSTA);
++	speed = lnksta & PCI_EXP_LNKSTA_CLS;
++	if (speed >= 3)
++		return;
++
++	/*
++	 * Force Gen1 -> Gen3 speed negotiation BEFORE pci_host_probe()
++	 * enumerates endpoints and assigns BARs.  ASM1064 otherwise initiates
++	 * an autonomous Gen1 -> Gen3 switch after ahci probes, which can hit a
++	 * transient link-down reset and wipe both RC bridge and EP BARs.
++	 */
++	dw_pcie_dbi_ro_wr_en(pci);
++	val = dw_pcie_readl_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL);
++	val &= ~PORT_LOGIC_SPEED_CHANGE;
++	dw_pcie_writel_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL, val);
++	val |= PORT_LOGIC_SPEED_CHANGE;
++	dw_pcie_writel_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL, val);
++
++	lnkctl = dw_pcie_readw_dbi(pci, pcie_cap + PCI_EXP_LNKCTL);
++	lnkctl |= PCI_EXP_LNKCTL_RL;
++	dw_pcie_writew_dbi(pci, pcie_cap + PCI_EXP_LNKCTL, lnkctl);
++	dw_pcie_dbi_ro_wr_dis(pci);
++
++	for (i = 0; i < 60; i++) {
++		msleep(10);
++		if (clt_link_up(pci)) {
++			lnksta = dw_pcie_readw_dbi(pci, pcie_cap + PCI_EXP_LNKSTA);
++			if ((lnksta & PCI_EXP_LNKSTA_CLS) >= 2 && ++stable >= 5)
++				break;
++		} else {
++			stable = 0;
++		}
++	}
++
++	/* Re-ensure RC class/DMA windows and clear transition AER/status bits */
++	dw_pcie_dbi_ro_wr_en(pci);
++	dw_pcie_writew_dbi(pci, PCI_CLASS_DEVICE, PCI_CLASS_BRIDGE_PCI);
++	dw_pcie_dbi_ro_wr_dis(pci);
++	clt_prog_dma_windows(pci);
++
++	dw_pcie_writew_dbi(pci, PCI_STATUS, 0xffff);
++	dw_pcie_writew_dbi(pci, PCI_SEC_STATUS, 0xffff);
++	aer_cap = dw_pcie_find_ext_capability(pci, PCI_EXT_CAP_ID_ERR);
++	if (aer_cap) {
++		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_UNCOR_STATUS, 0xffffffff);
++		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_STATUS, 0xffffffff);
++		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_ROOT_STATUS, 0xffffffff);
++	}
++
++	lnksta = dw_pcie_readw_dbi(pci, pcie_cap + PCI_EXP_LNKSTA);
++	dev_info(pci->dev, "post-retrain: link=%d gen=%u x%u\n",
++		 clt_link_up(pci),
++		 lnksta & PCI_EXP_LNKSTA_CLS,
++		 (lnksta & PCI_EXP_LNKSTA_NLW) >> PCI_EXP_LNKSTA_NLW_SHIFT);
++}
++
+ static int clt_start_link(struct dw_pcie *pci)
+ {
+ 	struct clt_pcie *c = container_of(pci, struct clt_pcie, pci);
+@@ -722,8 +789,10 @@ static int clt_start_link(struct dw_pcie *pci)
+ 		val |= PCIE_LTSSM_ENABLE_BIT;
+ 		clt_apb_write(c, APB_CTRL7, val);
+ 
+-		if (clt_wait_link_stable(pci))
++		if (clt_wait_link_stable(pci)) {
++			clt_retrain_to_max_speed(pci);
+ 			break;
++		}
+ 	}
+ 
+ 	dev_info(pci->dev, "start_link done: link=%d state4=%#x ib=%u ob=%u\n",
+-- 
+2.56.1
+
