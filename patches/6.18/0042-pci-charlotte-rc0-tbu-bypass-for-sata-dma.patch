@@ -1,0 +1,27 @@
+diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
+index d9bf9bc93..b90b3a01e 100644
+--- a/drivers/pci/controller/dwc/pcie-charlotte.c
++++ b/drivers/pci/controller/dwc/pcie-charlotte.c
+@@ -585,16 +585,17 @@ static int clt_power_on(struct clt_pcie *c)
+ 	udelay(10);
+ 
+ 	/*
+-	 * Ask the secure world to release PCIe1's memory region and route
+-	 * its DMA around the TBU before the first DBI access.  PCIe0 (rc0)
+-	 * is already released by UEFI for SATA boot and calling these FIDs
+-	 * on rc0 drops the root port into D3cold/0xffffffff on W515x.
++	 * Ask the secure world to route DMA around the HSDT0 TBU (we boot
++	 * without SMMU iommus attached to PCIe).  Calling GET_VREF_SEL /
++	 * SET_MEM_UNSEC on rc0 drops PCIe0 on W515x (UEFI already unsecures
++	 * PCIe0's MMIO window), whereas FID_PCIE_SET_TBU_BYPASS alone is
++	 * required on rc0 so ASM1064 SATA DMA does not hit Target Abort.
+ 	 */
+ 	if (c->rc_id) {
+ 		clt_ffa_call(c, FID_PCIE_GET_VREF_SEL);
+ 		clt_ffa_call(c, FID_PCIE_SET_MEM_UNSEC);
+-		clt_ffa_call(c, FID_PCIE_SET_TBU_BYPASS);
+ 	}
++	clt_ffa_call(c, FID_PCIE_SET_TBU_BYPASS);
+ 
+ 	dev_info(c->pci.dev,
+ 		 "state: ctrl0=%#x ctrl1=%#x ctrl30=%#x pciectrl=%#x pm_idle=%#x\n",
