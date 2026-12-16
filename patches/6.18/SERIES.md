@@ -41,6 +41,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0034` | `regulator: charlotte: skip busy enabled rails in self_test to avoid cutting live GPU power` | Local (Phase 3/Safety) |
 | `0035` | `drm/charlotte: add 64-bit ABGR/XBGR R<->B swap and VSYNC-synced tear-free 60Hz blit` | Local (Phase 2B/Color+VSYNC) |
 | `0036` | `drm/charlotte: move dma_sync_single_for_cpu before VSYNC wait and expose blit/sync latency` | Local (Phase 2B/Tear-Free) |
+| `0037` | `drm/charlotte: implement DPU v700 DACC cmdlist zero-copy flip engine and live cmdlist self-test` | Local (Phase 2C/Zero-Copy) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
