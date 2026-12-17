@@ -27,7 +27,7 @@
 configs/       按阶段拆分的 Kconfig 片段（00-base ~ 40-arch-desktop）
 drivers/       新增或移植的 charlotte 平台驱动源码（同步到补丁集）
 dts/hisilicon/ charlotte.dtsi 与 charlotte-w515x.dts 设备树
-patches/6.18/  基于上游 v6.18.68 的有序补丁（0001–0047，详见 SERIES.md）
+patches/6.18/  基于上游 v6.18.68 的有序补丁（0001–0048，详见 SERIES.md）
 scripts/       依赖检查、源码下载、打补丁与 out-of-tree 编译脚本
 docs/          硬件测绘记录、Maleoon 910 ABI 笔记与适配日志
 ```
