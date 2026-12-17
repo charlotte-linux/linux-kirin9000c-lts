@@ -1,6 +1,6 @@
 # Maleoon 910 Userspace ↔ Kernel ABI Contract
 
-Verified directly against `/usr/lib64/maleoon910/{libhvgr.so,libGFX_hisi.so.0.8.0}`, live `/dev/hvgr0`, live `/dev/dri/card0`, and `meanlint/maleoon910-wayland-compat`.
+Verified directly against `/usr/lib64/maleoon910/{libhvgr.so,libGFX_hisi.so.0.8.0}`, live `/dev/hvgr0`, live `/dev/dri/card0`, and `charlotte-linux/maleoon910-wayland-compat`.
 
 ## 1. GPU Device Node: `/dev/hvgr0`
 - Driver: `drivers/gpu/hisi/kmd/` (`hvgr_v200` + `platform/p0000301` + `hvgr_ffa`).

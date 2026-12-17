@@ -12,7 +12,7 @@
 | :--- | :--- | :--- |
 | CPU / 调频 / KVM | 可用 | 12 核三丛集（418–1530 / 418–2150 / 1239–2487 MHz），`hw_vote` 调频，`schedutil` / `sched_ext` |
 | 板载显示（DPU v700 + HDMI） | 可用 | 原生 Atomic DRM/KMS（`hisi-dpu`），DACC cmdlist 零拷贝 60Hz VSYNC 翻页，通过设备树读取 LT9611UX 真实 EDID |
-| GPU（Maleoon 910） | 可用 | 配合 [kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) 与 [maleoon910-wayland-compat](https://github.com/meanlint/maleoon910-wayland-compat)，支持 GLES 3.2 / Vulkan 1.2 / 279–750 MHz 调频 |
+| GPU（Maleoon 910） | 可用 | 配合 [kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) 与 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)，支持 GLES 3.2 / Vulkan 1.2 / 279–750 MHz 调频 |
 | UFS 闪存 | 可用 | 三星 HUF-S 每核队列 + HS-G4，支持 Btrfs / ext4 |
 | PCIe0 板载 SATA（ASM1064） | 可用 | 支持 3.5" SATA 硬盘与光驱，含热重启链接恢复与延迟总线重扫 |
 | USB 3.0 与有线网卡 | 可用 | DWC3 / xHCI + RTL8153 千兆网卡，含 `ExitBootServices` 后 xHCI DMA 停机加固 |
@@ -61,8 +61,8 @@ RECONFIG=1 make build TRACK=6.18
 
 - **GPU 内核模块**：[charlotte-linux/kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) — Maleoon 910 `hvgr_kmd`（含 B250 Vulkan 队列 ABI 与动态调频）
 - **无串口安全引导**：[charlotte-linux/kirin9000c-boot-harness](https://github.com/charlotte-linux/kirin9000c-boot-harness) — 基于 FAT32 `grubenv` 的单次试启动、日志抓取与 IRQ/UFS 调优
-- **Wayland 图形兼容层**：[meanlint/maleoon910-wayland-compat](https://github.com/meanlint/maleoon910-wayland-compat) — 原生 GLVND EGL、Mesa GBM 后端与 Flatpak GL 扩展
-- **音频路由配置**：[meanlint/kirin9000c-linux-audio](https://github.com/meanlint/kirin9000c-linux-audio) — PipeWire / PulseAudio 音频配置文件
+- **Wayland 图形兼容层**：[charlotte-linux/maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat) — 原生 GLVND EGL、Mesa GBM 后端与 Flatpak GL 扩展
+- **音频路由配置**：[charlotte-linux/kirin9000c-linux-audio](https://github.com/charlotte-linux/kirin9000c-linux-audio) — PipeWire / PulseAudio 音频配置文件
 
 ## 移植到其他麒麟 9000C 设备
 
