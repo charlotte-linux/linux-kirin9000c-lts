@@ -15,7 +15,7 @@ Verified directly from live hardware running Kylin `5.10.97-33-9000c` + Fedora 4
 
 ## Storage & PCIe
 - **UFS (`fa500000.ufs`, `hisilicon,hufs`)**: Samsung `KLUEG4RHGB-B0E1` (256 GB)
-  - `sda`/`sdb` (4M boot LUNs), `sdc` (480M, 43 firmware partitions), `sdd` (237.9G: `sdd1` 512M EFI `UUID=0B88-E02B`, `sdd2` 8G swap, `sdd3` 106.4G Kylin, `sdd4` 122.9G Fedora 45 Btrfs `zstd:1`)
+  - `sda`/`sdb` (4M boot LUNs), `sdc` (480M, 43 firmware partitions), `sdd` (237.9G: `sdd1` 512M FAT32 EFI, `sdd2` 8G swap, `sdd3` 106.4G Kylin, `sdd4` 122.9G Fedora 45 Btrfs `zstd:1`)
   - Reg windows: `0xfa500000`, `0xfa3fd000`, `0xfa400000`, `0xfa58a000`, `0xfb8c3000`
   - IRQs: GIC SPI 134 (hub), SPI 120–127 (per-core queues 0–7)
 - **PCIe0 (`f8000000.pci`)**: `19e5:36b0` → ASMedia `1b21:1064` (ASM1064 SATA AHCI)

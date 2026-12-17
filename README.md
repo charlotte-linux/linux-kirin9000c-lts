@@ -1,51 +1,78 @@
-# kirin9000c-mainline
+# linux-kirin9000c-lts
 
-Mainline Linux kernel bring-up and engineering workspace for **HUAWEI QingYun W515x-B016** (`SP1PANGUXM`, HiSilicon **Kirin 9000C** / codename `charlotte`, **Maleoon 910** GPU) — targeting **native onboard HDMI + Maleoon 910 3D hardware acceleration + USB3 / SATA / NIC / CPUFreq / Thermal / Audio** with **zero discrete PCIe GPU** and **zero USB-TTL serial cable**.
+适用于海思麒麟 9000C（SoC 代号 `charlotte`）PC 主板的主线 Linux 6.18 LTS 内核补丁集与构建工程。
 
-## Strategy (Golden Hybrid Track)
+目前主力验证平台为 **华为擎云 W515x-B016**（主板 `SP1PANGUXM`，Byosoft UEFI 1.00.16，Fedora 45 / KDE Plasma 6 Wayland），无需外接独立显卡，也无需 USB-TTL 串口线即可在板载 HDMI 与 Maleoon 910 GPU 上日常使用。
 
-1. **Phase 0 (`v6.18.68` LTS baseline)**: Establish a zero-brick, zero-serial-cable boot & debug loop (`grubenv next_entry` one-shot boot + `ramoops/pstore` at `0x2fc40000` + `wdt_v500` deadman hardware watchdog + W515x UFS/Btrfs/PCIe0 SATA/RTL8153 SSH/CPUFreq 2.487 GHz).
-2. **Phase 0.5 (`v7.3.9` latest stable mainline)**: Rebase the verified ~12 core board patches (dropping discrete AMD Oland patches) onto latest stable `v7.3.x` and re-verify headless SSH boot + pstore + watchdog.
-3. **Phase 1 (`v7.3.x`)**: Shared `charlotte-ffa` core transport (`SP 0x8004`) + `clk-char-cs` + `ip_regulator` (FF-A) + `i2c_v400` + `gpio_hiv500` + `pinctrl_v500` + USB 3.0 `combophy` + `spmi`/`rtc` + `thermal` + `echub` fan/thermal.
-4. **Phase 2 (`v7.3.x`)**: Clean native Atomic DRM/KMS driver (`hisi-dpu`) for DPU v700 + MIPI DSI + Lontium LT9611UX HDMI 2.0 + `DRM_IOCTL_HISI_GEM_CREATE` + PRIME `dma-buf`.
-5. **Phase 3 (`v7.3.x`)**: Port Maleoon 910 `hvgr` v200 (`p0000301`) KMD from GPL vendor sources and connect seamlessly to [`maleoon910-wayland-compat`](https://github.com/meanlint/maleoon910-wayland-compat).
-6. **Phase 4 (`v7.3.x`)**: Onboard audio (`analog_less_machine`, `asp_codec_codecless`, `asp_hdmi_dma`, `hwcxext_codec_pc`) + `cpuidle` / daily-driver polish.
+> 本项目为非官方社区移植（GPL-2.0-only），与华为及海思无关联。仓库仅包含内核补丁、设备树、配置片段与构建脚本，不含任何闭源固件或用户态驱动。
 
-## Repository Layout
+## 硬件支持现状（W515x-B016 / Linux 6.18.68）
 
-| Path | Purpose |
-| :--- | :--- |
-| `configs/` | Modular Kconfig fragments merged via `merge_config.sh` (shared across 6.18 and 7.3) |
-| `dts/hisilicon/` | `charlotte.dtsi` and `charlotte-w515x.dts` board device tree sources |
-| `dts/captures/` | Sanitized live hardware captures from stock `5.10.97-33-9000c` |
-| `drivers/` | New / ported Kirin 9000C kernel drivers staged cleanly in version control |
-| `patches/6.18/` | Ordered `git am` patch series for Phase 0 (`v6.18.68`) |
-| `patches/7.3/` | Ordered `git am` patch series for main track (`v7.3.9+`) |
-| `scripts/` | Dependency checks, kernel fetch, tree preparation, out-of-tree builds, safe one-shot install, pstore collection |
-| `harness/` | Headless safety templates (GRUB one-shot entries, systemd auto-revert/log capture) |
-| `docs/` | Roadmap, W515x hardware map, Maleoon 910 UMD↔KMD ABI contract, chronological bring-up log |
+| 子系统 | 状态 | 说明 |
+| :--- | :--- | :--- |
+| CPU / 调频 / KVM | 可用 | 12 核三丛集（418–1530 / 418–2150 / 1239–2487 MHz），`hw_vote` 调频，`schedutil` / `sched_ext` |
+| 板载显示（DPU v700 + HDMI） | 可用 | 原生 Atomic DRM/KMS（`hisi-dpu`），DACC cmdlist 零拷贝 60Hz VSYNC 翻页，通过设备树读取 LT9611UX 真实 EDID |
+| GPU（Maleoon 910） | 可用 | 配合 [kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) 与 [maleoon910-wayland-compat](https://github.com/meanlint/maleoon910-wayland-compat)，支持 GLES 3.2 / Vulkan 1.2 / 279–750 MHz 调频 |
+| UFS 闪存 | 可用 | 三星 HUF-S 每核队列 + HS-G4，支持 Btrfs / ext4 |
+| PCIe0 板载 SATA（ASM1064） | 可用 | 支持 3.5" SATA 硬盘与光驱，含热重启链接恢复与延迟总线重扫 |
+| USB 3.0 与有线网卡 | 可用 | DWC3 / xHCI + RTL8153 千兆网卡，含 `ExitBootServices` 后 xHCI DMA 停机加固 |
+| 平台总线与监控 | 可用 | FF-A 电源域（SP `0x8004`）、CRGPERI 时钟、HiV500 GPIO、I2C v400、EC Hub（RTC/风扇/NTC）、片上 Tsense 温度 |
+| 板载声卡（ASP + CX11880） | 已注册 | ASP DMAC/AXI2TDM 与 CX11880 Codec 驱动已就位，ALSA 设备正常枚举（模拟口尚未外接音箱实测） |
+| 网络与桌面特性 | 可用 | `300 Hz`、`PREEMPT_DYNAMIC`、MGLRU、ZSWAP（zstd）、BTF + `sched_ext`、PPP/PPPoE、WireGuard、NTFS3、Landlock、默认 768 MiB CMA |
+| S3 休眠 / 唤醒 | 未测试 | 当前仅针对桌面常驻开机与重启场景做过验证 |
 
-External upstream tarballs (`../tarballs/`) and third-party reference trees (`../refs/`) stay outside this git repository so commit history stays clean and lightweight.
+## 仓库结构
 
-## Quick Commands
-
-```bash
-make check-deps                  # Verify host build/boot tools
-make prepare TRACK=6.18          # Unpack linux-6.18.68 and apply patches/6.18/
-make build TRACK=6.18            # Out-of-tree build (Image, dtb, modules)
-make prepare TRACK=7.3           # Unpack linux-7.3.9 and apply patches/7.3/
-make build TRACK=7.3             # Out-of-tree build for 7.3.9
+```text
+configs/       按阶段拆分的 Kconfig 片段（00-base ~ 40-arch-desktop）
+drivers/       新增或移植的 charlotte 平台驱动源码（同步到补丁集）
+dts/hisilicon/ charlotte.dtsi 与 charlotte-w515x.dts 设备树
+patches/6.18/  基于上游 v6.18.68 的有序补丁（0001–0047，详见 SERIES.md）
+scripts/       依赖检查、源码下载、打补丁与 out-of-tree 编译脚本
+docs/          硬件测绘记录、Maleoon 910 ABI 笔记与适配日志
 ```
 
-## Upstream & Community References
+内核源码解压与编译输出默认放在 `build/`、`out/` 及上级 `../tarballs/`，均已忽略不进入 Git 历史。
 
-- Base 6.18 `SP1PANGUXM` bring-up: https://github.com/GXDE-OS/linux-mainline-hisi-9000c
-- Kirin 9000S / 9010 GPL vendor drivers:
-  - https://github.com/SkipM4/android_kernel_huawei_allen
-  - https://github.com/Hooo1941/kernel_huawei_hepburn
-- Huawei QingYun L410 6.18 mainline architecture & headless test harness blueprint:
-  - https://github.com/liuwang97/linux-l410
-  - https://github.com/liuwang97/l410-mainline
-- Userspace Wayland/EGL/GBM & Audio companions:
-  - https://github.com/meanlint/maleoon910-wayland-compat
-  - https://github.com/meanlint/kirin9000c-linux-audio
+## 编译方式
+
+在 aarch64 主机上需要 `gcc`、`make`、`bc`、`bison`、`flex`、`dtc`、`pahole`（`dwarves`，用于 BTF 与 `sched_ext`）、`openssl-devel`、`elfutils-libelf-devel`。
+
+```bash
+make check-deps
+make prepare TRACK=6.18   # 下载 v6.18.68 并按序应用 patches/6.18/
+make build   TRACK=6.18   # 合并 configs/*.fragment 并编译 Image、DTB 与模块
+```
+
+编译产物会归档到 `out/6.18/`，包含：
+- `vmlinuz-6.18.68-kirin9000c-lts`
+- `dtb-6.18.68-kirin9000c-lts`
+- `modules/lib/modules/6.18.68-kirin9000c-lts/`
+
+如果修改了 `configs/*.fragment`，重新生成 `.config` 并增量编译：
+
+```bash
+RECONFIG=1 make build TRACK=6.18
+```
+
+## 配套项目
+
+内核仓库本身保持纯净，GPU 模块、安全引导和用户态图形栈拆分为独立仓库维护：
+
+- **GPU 内核模块**：[charlotte-linux/kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) — Maleoon 910 `hvgr_kmd`（含 B250 Vulkan 队列 ABI 与动态调频）
+- **无串口安全引导**：[charlotte-linux/kirin9000c-boot-harness](https://github.com/charlotte-linux/kirin9000c-boot-harness) — 基于 FAT32 `grubenv` 的单次试启动、日志抓取与 IRQ/UFS 调优
+- **Wayland 图形兼容层**：[meanlint/maleoon910-wayland-compat](https://github.com/meanlint/maleoon910-wayland-compat) — 原生 GLVND EGL、Mesa GBM 后端与 Flatpak GL 扩展
+- **音频路由配置**：[meanlint/kirin9000c-linux-audio](https://github.com/meanlint/kirin9000c-linux-audio) — PipeWire / PulseAudio 音频配置文件
+
+## 移植到其他麒麟 9000C 设备
+
+内核镜像（`6.18.68-kirin9000c-lts`）与大部分驱动按 SoC 通用化编写，板级差异（PCIe 槽位与供电 GPIO、声卡 Codec、LT9611UX HDMI 桥接 `hisilicon,edid-bridge` 等）均通过设备树描述。适配其他 9000C 台式机或开发板时，可参考 `dts/hisilicon/charlotte-w515x.dts` 新增对应的 `.dts`。
+
+## 致谢
+
+- 早期 `0001`–`0012` 基础启动补丁（QHW-100 DTS、UART V500、HUFS UFS、PCIe 框架、CPUFreq、DWC3）参考并基于 [GXDE-OS/linux-mainline-hisi-9000c](https://github.com/GXDE-OS/linux-mainline-hisi-9000c)，补丁头保留原作者署名。
+- 平台寄存器与驱动接口参考了社区公开的华为 GPL 内核源码（`kernel_huawei_hepburn`、`android_kernel_huawei_allen`）以及 [liuwang97/linux-l410](https://github.com/liuwang97/linux-l410) 的无串口调试思路。
+
+## 许可证
+
+[GPL-2.0-only](LICENSE)
