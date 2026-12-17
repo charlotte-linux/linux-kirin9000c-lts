@@ -66,7 +66,7 @@ RECONFIG=1 make build TRACK=6.18
 
 ## 移植到其他麒麟 9000C 设备
 
-内核镜像（`6.18.68-kirin9000c-lts`）与大部分驱动按 SoC 通用化编写，板级差异（PCIe 槽位与供电 GPIO、声卡 Codec、LT9611UX HDMI 桥接 `hisilicon,edid-bridge` 等）均通过设备树描述。适配其他 9000C 台式机或开发板时，可参考 `dts/hisilicon/charlotte-w515x.dts` 新增对应的 `.dts`。
+内核镜像（`6.18.68-kirin9000c-lts`）与大部分驱动按 SoC 通用化编写，板级差异（PCIe 槽位与供电 GPIO、声卡 Codec、显示桥接 `hisilicon,edid-bridge` 等）均通过设备树描述。适配其他麒麟 9000C 设备（台式机、笔记本、开发板等）时，可参考 `dts/hisilicon/charlotte-w515x.dts` 新增对应的 `.dts` 并按需补充板级外设驱动。
 
 ## 致谢
 
