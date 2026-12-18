@@ -19,6 +19,7 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/pm.h>
 #include <linux/regulator/driver.h>
 #include <linux/regulator/machine.h>
 #include <linux/regulator/of_regulator.h>
@@ -30,6 +31,7 @@ struct charlotte_ip_reg {
 	struct regulator_desc rdesc;
 	struct mutex lock;
 	u32 reg_id;
+	bool boot_on;
 	bool enabled;
 };
 
@@ -124,8 +126,10 @@ static int charlotte_ip_reg_register_child(struct device *dev,
 	 * Preserve boot-on domains (media1/vivobus/dsssubsys) without
 	 * re-issuing a power-on reset across UEFI's live GOP scanout.
 	 */
-	if (of_property_read_bool(child, "regulator-boot-on"))
+	if (of_property_read_bool(child, "regulator-boot-on")) {
+		sreg->boot_on = true;
 		sreg->enabled = true;
+	}
 
 	sreg->rdesc.name = devm_kstrdup(dev, name, GFP_KERNEL);
 	if (!sreg->rdesc.name)
@@ -228,6 +232,38 @@ static int charlotte_ip_reg_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static int charlotte_ip_reg_restore(struct device *dev)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(g_charlotte_ip_regs); i++) {
+		struct charlotte_ip_reg *sreg = g_charlotte_ip_regs[i];
+		struct charlotte_ffa_data resp = { };
+		int ret;
+
+		if (!sreg)
+			continue;
+
+		mutex_lock(&sreg->lock);
+		if (sreg->enabled && !sreg->boot_on) {
+			ret = charlotte_ffa_call(CHARLOTTE_FID_IP_REGULATOR,
+						 sreg->reg_id, 1, 0, 0, &resp);
+			if (ret)
+				dev_err(dev, "S4 restore failed for %s (id=%#x): %d\n",
+					sreg->rdesc.name, sreg->reg_id, ret);
+			else
+				dev_info(dev, "S4 restored IP regulator %s (id=%#x)\n",
+					 sreg->rdesc.name, sreg->reg_id);
+		}
+		mutex_unlock(&sreg->lock);
+	}
+	return 0;
+}
+
+static const struct dev_pm_ops charlotte_ip_reg_pm_ops = {
+	.restore = pm_sleep_ptr(charlotte_ip_reg_restore),
+};
+
 static const struct of_device_id charlotte_ip_reg_of_match[] = {
 	{ .compatible = "hisilicon,charlotte-ip-regulator" },
 	{ }
@@ -240,6 +276,7 @@ static struct platform_driver charlotte_ip_reg_driver = {
 		.name = "charlotte-ip-regulator",
 		.of_match_table = charlotte_ip_reg_of_match,
 		.dev_groups = charlotte_ip_reg_groups,
+		.pm = pm_sleep_ptr(&charlotte_ip_reg_pm_ops),
 	},
 };
 

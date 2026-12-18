@@ -1,0 +1,51 @@
+Subject: [PATCH 0053] scsi: ufs: charlotte: wire hibernation freeze/thaw/restore and HUF S per-core queue restore
+
+Wire ufshcd_system_freeze/thaw/restore into charlotte_hufs_pm_ops, and in
+ufshcd_system_restore() stop/re-enable Charlotte HUF S per-core RSR and
+interrupts around rewriting UTRLBA/UTMRLBA so the restored kernel's UFS DMA
+queue addresses replace the boot kernel's queue addresses cleanly.
+---
+diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
+index 73aa69bb4..45efe5c8b 100644
+--- a/drivers/ufs/core/ufshcd.c
++++ b/drivers/ufs/core/ufshcd.c
+@@ -10765,6 +10765,9 @@ int ufshcd_system_restore(struct device *dev)
+ 		return ret;
+ 
+ 	/* Configure UTRL and UTMRL base address registers */
++	if (hba->core_utr)
++		ufshcd_charlotte_core_rsr_disable(hba);
++
+ 	ufshcd_writel(hba, lower_32_bits(hba->utrdl_dma_addr),
+ 			REG_UTP_TRANSFER_REQ_LIST_BASE_L);
+ 	ufshcd_writel(hba, upper_32_bits(hba->utrdl_dma_addr),
+@@ -10780,6 +10783,11 @@ int ufshcd_system_restore(struct device *dev)
+ 	 */
+ 	ufshcd_readl(hba, REG_UTP_TASK_REQ_LIST_BASE_H);
+ 
++	if (hba->core_utr) {
++		ufshcd_charlotte_core_rsr_enable(hba);
++		ufshcd_charlotte_core_intr_enable(hba);
++	}
++
+ 	return 0;
+ 
+ }
+diff --git a/drivers/ufs/host/ufs-charlotte.c b/drivers/ufs/host/ufs-charlotte.c
+index a66016f36..e044bebb6 100644
+--- a/drivers/ufs/host/ufs-charlotte.c
++++ b/drivers/ufs/host/ufs-charlotte.c
+@@ -931,7 +939,12 @@ static void charlotte_hufs_remove(struct platform_device *pdev)
+ }
+ 
+ static const struct dev_pm_ops charlotte_hufs_pm_ops = {
+-	SET_SYSTEM_SLEEP_PM_OPS(ufshcd_system_suspend, ufshcd_system_resume)
++	.suspend  = pm_sleep_ptr(ufshcd_system_suspend),
++	.resume   = pm_sleep_ptr(ufshcd_system_resume),
++	.freeze   = pm_sleep_ptr(ufshcd_system_freeze),
++	.thaw     = pm_sleep_ptr(ufshcd_system_thaw),
++	.poweroff = pm_sleep_ptr(ufshcd_system_suspend),
++	.restore  = pm_sleep_ptr(ufshcd_system_restore),
+ 	SET_RUNTIME_PM_OPS(ufshcd_runtime_suspend, ufshcd_runtime_resume, NULL)
+ };
+ 

@@ -57,6 +57,11 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0050` | `scsi: ufs: charlotte: default rpm_lvl/spm_lvl to UFS_PM_LVL_0 for s2idle` | Local (Phase 4E/PM) |
 | `0051` | `pci: charlotte: mask correctable AER RxErr on root port` | Local (Phase 4E/PM) |
 | `0052` | `drm/charlotte: control LT9611UX HDMI output on CRTC DPMS and s2idle` | Local (Phase 4E/PM) |
+| `0053` | `scsi: ufs: charlotte: wire hibernation freeze/thaw/restore and HUF S per-core queue restore` | Local (Phase 4E/Hibernate) |
+| `0054` | `drm/charlotte: add S4 hibernation freeze/thaw/restore callbacks for VSYNC IRQ and HDMI` | Local (Phase 4E/Hibernate) |
+| `0055` | `pci: charlotte: power-cycle and restore PCIe RC across S4 hibernation` | Local (Phase 4E/Hibernate) |
+| `0056` | `regulator/asoc: charlotte: restore FF-A IP power domains and ASP audio hardware on S4 resume` | Local (Phase 4E/Hibernate) |
+| `0057` | `pci: charlotte: use kphy v1 init table and full rc0 oe/ie config` | Local (Phase 4E/Hibernate) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)

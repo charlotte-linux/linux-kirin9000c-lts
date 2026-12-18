@@ -14,12 +14,12 @@
 | 板载显示（DPU v700 + HDMI） | 可用 | 原生 Atomic DRM/KMS（`hisi-dpu`），DACC cmdlist 零拷贝 60Hz VSYNC 翻页，通过设备树读取 LT9611UX 真实 EDID |
 | GPU（Maleoon 910） | 可用 | 配合 [kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) 与 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)，支持 GLES 3.2 / Vulkan 1.2 / 279–750 MHz 调频 |
 | UFS 闪存 | 可用 | 三星 HUF-S 每核队列 + HS-G4，支持 Btrfs / ext4 |
-| PCIe0 板载 SATA（ASM1064） | 可用 | 支持 3.5" SATA 硬盘与光驱，含热重启链接恢复与延迟总线重扫 |
+| PCIe0 板载 SATA（ASM1064） | 可用 | 支持 3.5" SATA 硬盘与光驱，采用原厂 `kphy v1` PHY 初始化表，开机与 S4 恢复直接锁定 Gen3 x1 |
 | USB 3.0 与有线网卡 | 可用 | DWC3 / xHCI + RTL8153 千兆网卡，含 `ExitBootServices` 后 xHCI DMA 停机加固 |
 | 平台总线与监控 | 可用 | FF-A 电源域（SP `0x8004`）、CRGPERI 时钟、HiV500 GPIO、I2C v400、EC Hub（RTC/风扇/NTC）、片上 Tsense 温度 |
 | 板载声卡（ASP + CX11880） | 已注册 | ASP DMAC/AXI2TDM 与 CX11880 Codec 驱动已就位，ALSA 设备正常枚举（模拟口尚未外接音箱实测） |
 | 网络与桌面特性 | 可用 | `300 Hz`、`PREEMPT_DYNAMIC`、MGLRU、ZSWAP（zstd）、BTF + `sched_ext`、PPP/PPPoE、WireGuard、NTFS3、Landlock、默认 768 MiB CMA |
-| S3 休眠 / 唤醒 | 未测试 | 当前仅针对桌面常驻开机与重启场景做过验证 |
+| 睡眠与休眠（`s2idle` / S4） | 可用 | 睡眠支持 LT9611UX 自动灭屏与 USB 键鼠唤醒；S4 休眠到磁盘冷启恢复 UFS、GPU、HDMI、音频与 PCIe0 SATA 全链路正常 |
 
 ## 仓库结构
 
@@ -27,7 +27,7 @@
 configs/       按阶段拆分的 Kconfig 片段（00-base ~ 40-arch-desktop）
 drivers/       新增或移植的 charlotte 平台驱动源码（同步到补丁集）
 dts/hisilicon/ charlotte.dtsi 与 charlotte-w515x.dts 设备树
-patches/6.18/  基于上游 v6.18.68 的有序补丁（0001–0048，详见 SERIES.md）
+patches/6.18/  基于上游 v6.18.68 的有序补丁（0001–0057，详见 SERIES.md）
 scripts/       依赖检查、源码下载、打补丁与 out-of-tree 编译脚本
 docs/          硬件测绘记录、Maleoon 910 ABI 笔记与适配日志
 ```

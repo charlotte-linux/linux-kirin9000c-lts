@@ -1,0 +1,82 @@
+Subject: [PATCH 0054] drm/charlotte: add S4 hibernation freeze/thaw/restore callbacks
+
+On S4 cold-boot restore, UEFI and the boot kernel leave DSI0 CPU VSYNC/VACT0
+interrupts masked. Re-arm DPU_DSI0_CPU_ITF_INT_MSK if vblank was enabled
+before hibernation, keep HDMI live across freeze/thaw while writing swap, cut
+HDMI on poweroff, and force LT9611UX HDMI output re-sync on restore.
+---
+diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+index 87c3a1d..3448b49 100644
+--- a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
++++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+@@ -1747,9 +1747,67 @@ static int charlotte_dpu_resume(struct device *dev)
+ 	return 0;
+ }
+ 
+-static DEFINE_SIMPLE_DEV_PM_OPS(charlotte_dpu_pm_ops,
+-				charlotte_dpu_suspend,
+-				charlotte_dpu_resume);
++static int charlotte_dpu_freeze(struct device *dev)
++{
++	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
++
++	if (!dpu)
++		return 0;
++
++	dpu->hdmi_was_blanked_on_suspend = dpu->hdmi_blanked;
++	return 0;
++}
++
++static int charlotte_dpu_thaw(struct device *dev)
++{
++	return 0;
++}
++
++static int charlotte_dpu_restore(struct device *dev)
++{
++	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
++	unsigned long flags;
++	u32 msk;
++
++	if (!dpu)
++		return 0;
++
++	/*
++	 * After cold-boot S4 restore, UEFI / boot kernel leaves DSI0 VSYNC
++	 * interrupts masked. Re-arm VSYNC/VACT0 if vblank was active before
++	 * hibernation so KWin pageflips resume cleanly.
++	 */
++	if (dpu->dsi_irq > 0 && dpu->irq_requested) {
++		spin_lock_irqsave(&dpu->irq_lock, flags);
++		dpu_writel(dpu, DPU_DSI0_CPU_ITF_INTS, ~0U);
++		if (dpu->vblank_enabled) {
++			msk = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INT_MSK);
++			msk &= ~(DSI_INT_VSYNC | DSI_INT_VACT0_START);
++			dpu_writel(dpu, DPU_DSI0_CPU_ITF_INT_MSK, msk);
++		} else {
++			dpu_writel(dpu, DPU_DSI0_CPU_ITF_INT_MSK, ~0U);
++		}
++		spin_unlock_irqrestore(&dpu->irq_lock, flags);
++	}
++
++	/* Force LT9611UX HDMI output re-sync if display should be active */
++	if (!dpu->hdmi_was_blanked_on_suspend) {
++		mutex_lock(&dpu->bridge_lock);
++		dpu->hdmi_blanked = true;
++		mutex_unlock(&dpu->bridge_lock);
++		charlotte_dpu_lt9611ux_set_output(dpu, true);
++	}
++	return 0;
++}
++
++static const struct dev_pm_ops charlotte_dpu_pm_ops = {
++	.suspend  = pm_sleep_ptr(charlotte_dpu_suspend),
++	.resume   = pm_sleep_ptr(charlotte_dpu_resume),
++	.freeze   = pm_sleep_ptr(charlotte_dpu_freeze),
++	.thaw     = pm_sleep_ptr(charlotte_dpu_thaw),
++	.poweroff = pm_sleep_ptr(charlotte_dpu_suspend),
++	.restore  = pm_sleep_ptr(charlotte_dpu_restore),
++};
+ 
+ static const struct of_device_id charlotte_dpu_of_match[] = {
+ 	{ .compatible = "hisilicon,charlotte-dpu" },
