@@ -62,6 +62,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0055` | `pci: charlotte: power-cycle and restore PCIe RC across S4 hibernation` | Local (Phase 4E/Hibernate) |
 | `0056` | `regulator/asoc: charlotte: restore FF-A IP power domains and ASP audio hardware on S4 resume` | Local (Phase 4E/Hibernate) |
 | `0057` | `pci: charlotte: use kphy v1 init table and full rc0 oe/ie config` | Local (Phase 4E/Hibernate) |
+| `0058` | `ASoC: hisilicon: standardize charlotte audio as dual-card ALSA without external ACP` | Local (Phase 4F/Audio) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)

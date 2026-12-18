@@ -17,7 +17,7 @@
 | PCIe0 板载 SATA（ASM1064） | 可用 | 支持 3.5" SATA 硬盘与光驱，采用原厂 `kphy v1` PHY 初始化表，开机与 S4 恢复直接锁定 Gen3 x1 |
 | USB 3.0 与有线网卡 | 可用 | DWC3 / xHCI + RTL8153 千兆网卡，含 `ExitBootServices` 后 xHCI DMA 停机加固 |
 | 平台总线与监控 | 可用 | FF-A 电源域（SP `0x8004`）、CRGPERI 时钟、HiV500 GPIO、I2C v400、EC Hub（RTC/风扇/NTC）、片上 Tsense 温度 |
-| 板载声卡（ASP + CX11880） | 已注册 | ASP DMAC/AXI2TDM 与 CX11880 Codec 驱动已就位，ALSA 设备正常枚举（模拟口尚未外接音箱实测） |
+| 板载声卡（ASP + CX11880） | 已注册 | 标准双声卡布局（`charlotte-analog` + `charlotte-hdmi`）与上游 ALSA 控件/Jack 命名，原生对接 PipeWire/PulseAudio，无需 `kirin9000c-linux-audio`（尚未接音箱实测出声，DMAC 数据通路待后续带音频设备联调） |
 | 网络与桌面特性 | 可用 | `300 Hz`、`PREEMPT_DYNAMIC`、MGLRU、ZSWAP（zstd）、BTF + `sched_ext`、PPP/PPPoE、WireGuard、NTFS3、Landlock、默认 768 MiB CMA |
 | 睡眠与休眠（`s2idle` / S4） | 可用 | 睡眠支持 LT9611UX 自动灭屏与 USB 键鼠唤醒；S4 休眠到磁盘冷启恢复 UFS、GPU、HDMI、音频与 PCIe0 SATA 全链路正常 |
 
@@ -27,7 +27,7 @@
 configs/       按阶段拆分的 Kconfig 片段（00-base ~ 40-arch-desktop）
 drivers/       新增或移植的 charlotte 平台驱动源码（同步到补丁集）
 dts/hisilicon/ charlotte.dtsi 与 charlotte-w515x.dts 设备树
-patches/6.18/  基于上游 v6.18.68 的有序补丁（0001–0057，详见 SERIES.md）
+patches/6.18/  基于上游 v6.18.68 的有序补丁（0001–0058，详见 SERIES.md）
 scripts/       依赖检查、源码下载、打补丁与 out-of-tree 编译脚本
 docs/          硬件测绘记录、Maleoon 910 ABI 笔记与适配日志
 ```
@@ -62,7 +62,7 @@ RECONFIG=1 make build TRACK=6.18
 - **GPU 内核模块**：[charlotte-linux/kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) — Maleoon 910 `hvgr_kmd`（含 B250 Vulkan 队列 ABI 与动态调频）
 - **无串口安全引导**：[charlotte-linux/kirin9000c-boot-harness](https://github.com/charlotte-linux/kirin9000c-boot-harness) — 基于 FAT32 `grubenv` 的单次试启动、日志抓取与 IRQ/UFS 调优
 - **Wayland 图形兼容层**：[charlotte-linux/maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat) — 原生 GLVND EGL、Mesa GBM 后端与 Flatpak GL 扩展
-- **音频路由配置**：[charlotte-linux/kirin9000c-linux-audio](https://github.com/charlotte-linux/kirin9000c-linux-audio) — PipeWire / PulseAudio 音频配置文件
+- **音频路由配置（仅原厂 5.10 需要）**：[charlotte-linux/kirin9000c-linux-audio](https://github.com/charlotte-linux/kirin9000c-linux-audio) — 原厂 5.10 内核的 PipeWire / PulseAudio 音频配置文件（6.18 已使用标准 ALSA 方案，无需安装）
 
 ## 移植到其他麒麟 9000C 设备
 

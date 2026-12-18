@@ -1,0 +1,735 @@
+Subject: [PATCH 0058] ASoC: hisilicon: standardize charlotte audio as dual-card ALSA without external ACP
+
+Refactor the Kirin 9000C 6.18 ASoC drivers so upstream PipeWire and
+PulseAudio default.conf work completely out-of-the-box without needing
+the external kirin9000c-linux-audio udev/ACP package:
+
+- charlotte-asp.c: manage AXI2TDM INTF2/INTF3 clocks automatically via
+  PCM open/close active-stream refcounts, remove private Huawei switch
+  kcontrols, reset intf*_hw_on across S4 restore, and register separate
+  analog and HDMI ASoC components.
+- hwcxext-codec-v1.c: rename switches, volume controls, and jacks to
+  standard upstream ALSA/HDA names (Front Headphone, Rear Line Out,
+  Headphone/Front/Speaker, Headset Mic/Rear Mic/Line/Internal Mic) and
+  keep PortA muted when Speaker is active.
+- charlotte-machine.c: rename platform driver to charlotte-audio (does
+  not collide with 5.10 udev rules) and expose two standard ALSA cards:
+  Card 0 charlotte-analog (hw:0,0) and Card 1 charlotte-hdmi (hw:1,0).
+---
+diff --git a/sound/soc/hisilicon/charlotte-asp.c b/sound/soc/hisilicon/charlotte-asp.c
+--- a/sound/soc/hisilicon/charlotte-asp.c
++++ b/sound/soc/hisilicon/charlotte-asp.c
+@@ -204,9 +204,6 @@
+ 	struct mutex switch_lock;
+ 
+ 	struct clt_asp_stream *ch_stream[ASP_DMA_MAX_CH];
+-	bool intf2_sw;
+-	bool intf3_sw;
+-	bool dp_sw;
+ 	bool intf2_hw_on;
+ 	bool intf3_hw_on;
+ 	int intf2_active_streams;
+@@ -340,8 +337,8 @@
+ 
+ static void clt_asp_sync_intf_hw(struct clt_asp *asp)
+ {
+-	clt_asp_intf2_hw_set(asp, asp->intf2_sw || asp->intf2_active_streams > 0);
+-	clt_asp_intf3_hw_set(asp, asp->intf3_sw || asp->intf3_active_streams > 0);
++	clt_asp_intf2_hw_set(asp, asp->intf2_active_streams > 0);
++	clt_asp_intf3_hw_set(asp, asp->intf3_active_streams > 0);
+ }
+ 
+ /* DMAC helpers (caller holds dmac_lock or runs in probe/irq) */
+@@ -543,6 +540,14 @@
+ 			kfree(st);
+ 			return -ENOMEM;
+ 		}
++
++		mutex_lock(&asp->switch_lock);
++		if (st->params.intf == 2)
++			asp->intf2_active_streams++;
++		else if (st->params.intf == 3)
++			asp->intf3_active_streams++;
++		clt_asp_sync_intf_hw(asp);
++		mutex_unlock(&asp->switch_lock);
+ 	}
+ 
+ 	substream->runtime->private_data = st;
+@@ -558,6 +563,16 @@
+ 	if (!st)
+ 		return 0;
+ 
++	if (st->params.channel >= 0) {
++		mutex_lock(&asp->switch_lock);
++		if (st->params.intf == 2 && asp->intf2_active_streams > 0)
++			asp->intf2_active_streams--;
++		else if (st->params.intf == 3 && asp->intf3_active_streams > 0)
++			asp->intf3_active_streams--;
++		clt_asp_sync_intf_hw(asp);
++		mutex_unlock(&asp->switch_lock);
++	}
++
+ 	if (st->lli)
+ 		dma_free_coherent(asp->dev,
+ 				  sizeof(*st->lli) * CLT_ASP_MAX_PERIODS,
+@@ -703,97 +718,25 @@
+ 	return 0;
+ }
+ 
+-/* Mixer kcontrols required by kirin9000c-linux-audio ACP profile-set */
+-static int clt_asp_intf2_get(struct snd_kcontrol *kctl,
+-			     struct snd_ctl_elem_value *ucontrol)
+-{
+-	struct snd_soc_component *comp = snd_soc_kcontrol_component(kctl);
+-	struct clt_asp *asp = snd_soc_component_get_drvdata(comp);
+-
+-	ucontrol->value.integer.value[0] = asp->intf2_sw ? 1 : 0;
+-	return 0;
+-}
+-
+-static int clt_asp_intf2_put(struct snd_kcontrol *kctl,
+-			     struct snd_ctl_elem_value *ucontrol)
+-{
+-	struct snd_soc_component *comp = snd_soc_kcontrol_component(kctl);
+-	struct clt_asp *asp = snd_soc_component_get_drvdata(comp);
+-	bool val = !!ucontrol->value.integer.value[0];
+-	bool changed;
+-
+-	mutex_lock(&asp->switch_lock);
+-	changed = (asp->intf2_sw != val);
+-	asp->intf2_sw = val;
+-	clt_asp_sync_intf_hw(asp);
+-	mutex_unlock(&asp->switch_lock);
+-	return changed ? 1 : 0;
+-}
+-
+-static int clt_asp_intf3_get(struct snd_kcontrol *kctl,
+-			     struct snd_ctl_elem_value *ucontrol)
+-{
+-	struct snd_soc_component *comp = snd_soc_kcontrol_component(kctl);
+-	struct clt_asp *asp = snd_soc_component_get_drvdata(comp);
+-
+-	ucontrol->value.integer.value[0] = asp->intf3_sw ? 1 : 0;
+-	return 0;
+-}
+-
+-static int clt_asp_intf3_put(struct snd_kcontrol *kctl,
+-			     struct snd_ctl_elem_value *ucontrol)
+-{
+-	struct snd_soc_component *comp = snd_soc_kcontrol_component(kctl);
+-	struct clt_asp *asp = snd_soc_component_get_drvdata(comp);
+-	bool val = !!ucontrol->value.integer.value[0];
+-	bool changed;
+-
+-	mutex_lock(&asp->switch_lock);
+-	changed = (asp->intf3_sw != val);
+-	asp->intf3_sw = val;
+-	clt_asp_sync_intf_hw(asp);
+-	mutex_unlock(&asp->switch_lock);
+-	return changed ? 1 : 0;
+-}
+-
+-static int clt_asp_dp_get(struct snd_kcontrol *kctl,
+-			  struct snd_ctl_elem_value *ucontrol)
+-{
+-	struct snd_soc_component *comp = snd_soc_kcontrol_component(kctl);
+-	struct clt_asp *asp = snd_soc_component_get_drvdata(comp);
+-
+-	ucontrol->value.integer.value[0] = asp->dp_sw ? 1 : 0;
+-	return 0;
+-}
+-
+-static int clt_asp_dp_put(struct snd_kcontrol *kctl,
+-			  struct snd_ctl_elem_value *ucontrol)
+-{
+-	struct snd_soc_component *comp = snd_soc_kcontrol_component(kctl);
+-	struct clt_asp *asp = snd_soc_component_get_drvdata(comp);
+-	bool val = !!ucontrol->value.integer.value[0];
+-	bool changed;
+-
+-	mutex_lock(&asp->switch_lock);
+-	changed = (asp->dp_sw != val);
+-	asp->dp_sw = val;
+-	mutex_unlock(&asp->switch_lock);
+-	return changed ? 1 : 0;
+-}
+-
+-static const struct snd_kcontrol_new clt_asp_controls[] = {
+-	SOC_SINGLE_BOOL_EXT("AUDIO_INTF2_SWITCH Switch", 0,
+-			    clt_asp_intf2_get, clt_asp_intf2_put),
+-	SOC_SINGLE_BOOL_EXT("AUDIO_INTF3_SWITCH Switch", 0,
+-			    clt_asp_intf3_get, clt_asp_intf3_put),
+-	SOC_SINGLE_BOOL_EXT("DP_AUDIO_SWITCH Switch", 0,
+-			    clt_asp_dp_get, clt_asp_dp_put),
++/*
++ * Register two distinct ASoC components (analog INTF2 and HDMI INTF3) so
++ * charlotte-machine can expose separate standard ALSA cards for Analog and
++ * HDMI audio, allowing upstream PipeWire/PulseAudio default.conf to discover
++ * both cards out-of-the-box without external udev or ACP profile packages.
++ */
++static const struct snd_soc_component_driver clt_asp_analog_component = {
++	.name			= "charlotte-asp-analog",
++	.open			= clt_asp_pcm_open,
++	.close			= clt_asp_pcm_close,
++	.hw_params		= clt_asp_pcm_hw_params,
++	.prepare		= clt_asp_pcm_prepare,
++	.trigger		= clt_asp_pcm_trigger,
++	.pointer		= clt_asp_pcm_pointer,
++	.pcm_construct		= clt_asp_pcm_new,
+ };
+ 
+-static const struct snd_soc_component_driver clt_asp_component = {
+-	.name			= "charlotte-asp",
+-	.controls		= clt_asp_controls,
+-	.num_controls		= ARRAY_SIZE(clt_asp_controls),
++static const struct snd_soc_component_driver clt_asp_hdmi_component = {
++	.name			= "charlotte-asp-hdmi",
+ 	.open			= clt_asp_pcm_open,
+ 	.close			= clt_asp_pcm_close,
+ 	.hw_params		= clt_asp_pcm_hw_params,
+@@ -806,75 +749,34 @@
+ #define CLT_ASP_RATES	(SNDRV_PCM_RATE_44100 | SNDRV_PCM_RATE_48000 | SNDRV_PCM_RATE_96000)
+ #define CLT_ASP_FORMATS	(SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE | SNDRV_PCM_FMTBIT_S32_LE)
+ 
+-static struct snd_soc_dai_driver clt_asp_dais[] = {
+-	{
+-		.name = "charlotte-asp-analog",
+-		.id = CLT_ASP_DAI_ANALOG,
+-		.playback = {
+-			.stream_name = "Analog Playback",
+-			.channels_min = 2,
+-			.channels_max = 2,
+-			.rates = CLT_ASP_RATES,
+-			.formats = CLT_ASP_FORMATS,
+-		},
+-		.capture = {
+-			.stream_name = "Analog Capture",
+-			.channels_min = 2,
+-			.channels_max = 2,
+-			.rates = CLT_ASP_RATES,
+-			.formats = CLT_ASP_FORMATS,
+-		},
+-	},
+-	{
+-		.name = "charlotte-asp-bt",
+-		.id = CLT_ASP_DAI_BT,
+-		.playback = {
+-			.stream_name = "BT Playback",
+-			.channels_min = 2,
+-			.channels_max = 2,
+-			.rates = CLT_ASP_RATES,
+-			.formats = CLT_ASP_FORMATS,
+-		},
+-		.capture = {
+-			.stream_name = "BT Capture",
+-			.channels_min = 2,
+-			.channels_max = 2,
+-			.rates = CLT_ASP_RATES,
+-			.formats = CLT_ASP_FORMATS,
+-		},
+-	},
+-	{
+-		.name = "charlotte-asp-dmic",
+-		.id = CLT_ASP_DAI_DMIC,
+-		.capture = {
+-			.stream_name = "DMIC Capture",
+-			.channels_min = 2,
+-			.channels_max = 2,
+-			.rates = CLT_ASP_RATES,
+-			.formats = CLT_ASP_FORMATS,
+-		},
++static struct snd_soc_dai_driver clt_asp_analog_dai = {
++	.name = "charlotte-asp-analog",
++	.id = CLT_ASP_DAI_ANALOG,
++	.playback = {
++		.stream_name = "Analog Playback",
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = CLT_ASP_RATES,
++		.formats = CLT_ASP_FORMATS,
+ 	},
+-	{
+-		.name = "charlotte-asp-hdmi",
+-		.id = CLT_ASP_DAI_HDMI,
+-		.playback = {
+-			.stream_name = "HDMI Playback",
+-			.channels_min = 2,
+-			.channels_max = 2,
+-			.rates = CLT_ASP_RATES,
+-			.formats = CLT_ASP_FORMATS,
+-		},
++	.capture = {
++		.stream_name = "Analog Capture",
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = CLT_ASP_RATES,
++		.formats = CLT_ASP_FORMATS,
+ 	},
+-	{
+-		.name = "charlotte-asp-dp",
+-		.id = CLT_ASP_DAI_DP,
+-		.playback = {
+-			.stream_name = "DP Playback",
+-			.channels_min = 2,
+-			.channels_max = 2,
+-			.rates = CLT_ASP_RATES,
+-			.formats = CLT_ASP_FORMATS,
+-		},
++};
++
++static struct snd_soc_dai_driver clt_asp_hdmi_dai = {
++	.name = "charlotte-asp-hdmi",
++	.id = CLT_ASP_DAI_HDMI,
++	.playback = {
++		.stream_name = "HDMI Playback",
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = CLT_ASP_RATES,
++		.formats = CLT_ASP_FORMATS,
+ 	},
+ };
+ 
+@@ -1079,11 +981,18 @@
+ 		return ret;
+ 	}
+ 
+-	ret = devm_snd_soc_register_component(dev, &clt_asp_component,
+-					      clt_asp_dais,
+-					      ARRAY_SIZE(clt_asp_dais));
++	ret = devm_snd_soc_register_component(dev, &clt_asp_analog_component,
++					      &clt_asp_analog_dai, 1);
++	if (ret) {
++		dev_err(dev, "failed to register analog ASoC component: %d\n", ret);
++		regulator_disable(asp->reg_asp);
++		return ret;
++	}
++
++	ret = devm_snd_soc_register_component(dev, &clt_asp_hdmi_component,
++					      &clt_asp_hdmi_dai, 1);
+ 	if (ret) {
+-		dev_err(dev, "failed to register ASoC component: %d\n", ret);
++		dev_err(dev, "failed to register HDMI ASoC component: %d\n", ret);
+ 		regulator_disable(asp->reg_asp);
+ 		return ret;
+ 	}
+@@ -1119,6 +1028,8 @@
+ 	 */
+ 	clt_asp_hw_setup(asp);
+ 	mutex_lock(&asp->switch_lock);
++	asp->intf2_hw_on = false;
++	asp->intf3_hw_on = false;
+ 	clt_asp_sync_intf_hw(asp);
+ 	mutex_unlock(&asp->switch_lock);
+ 	return 0;
+diff --git a/sound/soc/hisilicon/hwcxext-codec-v1.c b/sound/soc/hisilicon/hwcxext-codec-v1.c
+--- a/sound/soc/hisilicon/hwcxext-codec-v1.c
++++ b/sound/soc/hisilicon/hwcxext-codec-v1.c
+@@ -311,7 +311,12 @@
+ /* Reconcile hardware AFG/DAC/ADC/Port/I2S state from logical switch states */
+ static void cx_apply_routing_locked(struct hwcxext_priv *cx)
+ {
+-	bool porta = cx->sw_headset || cx->sw_rear_hp;
++	/*
++	 * Upstream ACP analog-output-speaker enables both [Element Speaker] and
++	 * [Element Front]; keep PortA muted whenever Speaker is active so rear
++	 * 3.5mm does not receive speaker audio.
++	 */
++	bool porta = cx->sw_headset || (cx->sw_rear_hp && !cx->sw_speaker);
+ 	bool portg = cx->sw_speaker;
+ 	bool any_pb = porta || portg;
+ 
+@@ -522,10 +527,10 @@
+ }
+ 
+ static const struct snd_kcontrol_new hwcxext_controls[] = {
+-	/* Switches matching kirin9000c-huawei.conf paths */
+-	SOC_SINGLE_BOOL_EXT("Headset Playback Switch", CX_SW_HEADSET,
++	/* Standard ALSA / PipeWire ACP default.conf mixer controls */
++	SOC_SINGLE_BOOL_EXT("Headphone Playback Switch", CX_SW_HEADSET,
+ 			    cx_sw_get, cx_sw_put),
+-	SOC_SINGLE_BOOL_EXT("Rear Headphone Playback Switch", CX_SW_REAR_HP,
++	SOC_SINGLE_BOOL_EXT("Front Playback Switch", CX_SW_REAR_HP,
+ 			    cx_sw_get, cx_sw_put),
+ 	SOC_SINGLE_BOOL_EXT("Speaker Playback Switch", CX_SW_SPEAKER,
+ 			    cx_sw_get, cx_sw_put),
+@@ -533,14 +538,14 @@
+ 			    cx_sw_get, cx_sw_put),
+ 	SOC_SINGLE_BOOL_EXT("Rear Mic Capture Switch", CX_SW_REAR_MIC,
+ 			    cx_sw_get, cx_sw_put),
+-	SOC_SINGLE_BOOL_EXT("LineIn Capture Switch", CX_SW_LINEIN,
++	SOC_SINGLE_BOOL_EXT("Line Capture Switch", CX_SW_LINEIN,
+ 			    cx_sw_get, cx_sw_put),
+ 	SOC_SINGLE_BOOL_EXT("Internal Mic Capture Switch", CX_SW_INT_MIC,
+ 			    cx_sw_get, cx_sw_put),
+ 
+ 	/* Hardware DAC gain controls (0..0x4a = -74..0 dB) */
+-	CX_VOL_CTL("Headset Playback Volume", 1),
+-	CX_VOL_CTL("Rear Headphone Playback Volume", 1),
++	CX_VOL_CTL("Headphone Playback Volume", 1),
++	CX_VOL_CTL("Front Playback Volume", 1),
+ 	CX_VOL_CTL("Speaker Playback Volume", 2),
+ 	CX_VOL_CTL("DAC1 Playback Volume", 1),
+ 	CX_VOL_CTL("DAC2 Playback Volume", 2),
+@@ -597,8 +602,8 @@
+ 			    front_mic ? SND_JACK_MICROPHONE : 0,
+ 			    SND_JACK_MICROPHONE);
+ 	snd_soc_jack_report(&cx->hp_rear_jack,
+-			    rear_hp ? SND_JACK_HEADPHONE : 0,
+-			    SND_JACK_HEADPHONE);
++			    rear_hp ? SND_JACK_LINEOUT : 0,
++			    SND_JACK_LINEOUT);
+ 	snd_soc_jack_report(&cx->rear_mic_jack,
+ 			    rear_mic ? SND_JACK_MICROPHONE : 0,
+ 			    SND_JACK_MICROPHONE);
+@@ -626,12 +631,12 @@
+ 	struct snd_soc_card *card = comp->card;
+ 	int ret;
+ 
+-	/* Exact jack names expected by kirin9000c-linux-audio ACP paths */
+-	ret = snd_soc_card_jack_new(card, "Headphone", SND_JACK_HEADPHONE,
++	/* Standard jack names recognized by upstream PipeWire/PulseAudio ACP */
++	ret = snd_soc_card_jack_new(card, "Front Headphone", SND_JACK_HEADPHONE,
+ 				    &cx->hp_front_jack);
+ 	if (ret)
+ 		return ret;
+-	ret = snd_soc_card_jack_new(card, "Rear HeadPhone", SND_JACK_HEADPHONE,
++	ret = snd_soc_card_jack_new(card, "Rear Line Out", SND_JACK_LINEOUT,
+ 				    &cx->hp_rear_jack);
+ 	if (ret)
+ 		return ret;
+@@ -643,7 +648,7 @@
+ 				    &cx->rear_mic_jack);
+ 	if (ret)
+ 		return ret;
+-	ret = snd_soc_card_jack_new(card, "LineIn", SND_JACK_LINEIN,
++	ret = snd_soc_card_jack_new(card, "Line", SND_JACK_LINEIN,
+ 				    &cx->linein_jack);
+ 	if (ret)
+ 		return ret;
+diff --git a/sound/soc/hisilicon/charlotte-machine.c b/sound/soc/hisilicon/charlotte-machine.c
+--- a/sound/soc/hisilicon/charlotte-machine.c
++++ b/sound/soc/hisilicon/charlotte-machine.c
+@@ -2,103 +2,103 @@
+ /*
+  * HiSilicon Kirin 9000C ("charlotte") ASoC machine driver for W515x.
+  *
+- * Platform driver name "analog-less-machine" and card name
+- * "analog-less-machine-card" match the upstream kirin9000c-linux-audio udev
+- * rule and PipeWire/PulseAudio ACP profile-set (kirin9000c-huawei.conf):
+- *   hw:0,0 - Analog stereo playback/capture (ASP INTF2 <-> hwcxext-codec-v1)
+- *   hw:0,1 - BT placeholder
+- *   hw:0,2 - DMIC placeholder
+- *   hw:0,3 - HDMI stereo playback (ASP INTF3 -> LT9611UX)
+- *   hw:0,4 - DP stereo playback placeholder
++ * Exposes two standard ALSA sound cards so upstream PipeWire / PulseAudio
++ * default.conf discovers both Analog (with full front/rear 3.5mm, speaker,
++ * and mic jack auto-switching) and HDMI audio out-of-the-box with zero
++ * external udev rules or ACP profile packages:
++ *   Card 0 ("charlotte-analog"): hw:0,0 - Analog stereo (ASP INTF2 <-> CX11880)
++ *   Card 1 ("charlotte-hdmi"):   hw:1,0 - HDMI stereo   (ASP INTF3 -> LT9611UX)
+  */
+ 
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <sound/core.h>
+-#include <sound/jack.h>
+ #include <sound/soc.h>
+ 
+-struct clt_machine_priv {
++struct clt_analog_priv {
+ 	struct snd_soc_card card;
+-	struct snd_soc_jack hdmi_jack;
++	struct platform_device *hdmi_pdev;
++	struct device_node *cpu_np;
+ };
+ 
+-static int clt_machine_late_probe(struct snd_soc_card *card)
+-{
+-	struct clt_machine_priv *priv = snd_soc_card_get_drvdata(card);
+-	int ret;
+-
+-	/*
+-	 * kirin9000c-output-hdmi.conf checks [Jack HDMI] with
+-	 * append-pcm-to-name = no; report plugged since onboard HDMI is active.
+-	 */
+-	ret = snd_soc_card_jack_new(card, "HDMI", SND_JACK_LINEOUT,
+-				    &priv->hdmi_jack);
+-	if (ret) {
+-		dev_warn(card->dev, "failed to create HDMI jack: %d\n", ret);
+-		return 0;
+-	}
+-	snd_soc_jack_report(&priv->hdmi_jack, SND_JACK_LINEOUT,
+-			    SND_JACK_LINEOUT);
+-	return 0;
+-}
++struct clt_hdmi_pdata {
++	struct device_node *cpu_np;
++};
+ 
+ SND_SOC_DAILINK_DEFS(analog,
+ 	DAILINK_COMP_ARRAY(COMP_CPU("charlotte-asp-analog")),
+ 	DAILINK_COMP_ARRAY(COMP_CODEC(NULL, "hwcxext-v1-hifi")),
+ 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+ 
+-SND_SOC_DAILINK_DEFS(bt,
+-	DAILINK_COMP_ARRAY(COMP_CPU("charlotte-asp-bt")),
+-	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+-	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+-
+-SND_SOC_DAILINK_DEFS(dmic,
+-	DAILINK_COMP_ARRAY(COMP_CPU("charlotte-asp-dmic")),
+-	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+-	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+-
+ SND_SOC_DAILINK_DEFS(hdmi,
+ 	DAILINK_COMP_ARRAY(COMP_CPU("charlotte-asp-hdmi")),
+ 	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+ 	DAILINK_COMP_ARRAY(COMP_EMPTY()));
+ 
+-SND_SOC_DAILINK_DEFS(dp,
+-	DAILINK_COMP_ARRAY(COMP_CPU("charlotte-asp-dp")),
+-	DAILINK_COMP_ARRAY(COMP_DUMMY()),
+-	DAILINK_COMP_ARRAY(COMP_EMPTY()));
++static struct snd_soc_dai_link clt_analog_link = {
++	.name = "Analog",
++	.stream_name = "Analog Stereo",
++	.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
++		   SND_SOC_DAIFMT_CBC_CFC,
++	SND_SOC_DAILINK_REG(analog),
++};
+ 
+-static struct snd_soc_dai_link clt_dai_links[] = {
+-	{
+-		.name = "Analog",
+-		.stream_name = "Analog Stereo",
+-		.dai_fmt = SND_SOC_DAIFMT_I2S | SND_SOC_DAIFMT_NB_NF |
+-			   SND_SOC_DAIFMT_CBC_CFC,
+-		SND_SOC_DAILINK_REG(analog),
+-	},
+-	{
+-		.name = "BT",
+-		.stream_name = "BT SCO",
+-		SND_SOC_DAILINK_REG(bt),
+-	},
+-	{
+-		.name = "DMIC",
+-		.stream_name = "DMIC Capture",
+-		.capture_only = true,
+-		SND_SOC_DAILINK_REG(dmic),
+-	},
+-	{
+-		.name = "HDMI",
+-		.stream_name = "HDMI Stereo",
+-		.playback_only = true,
+-		SND_SOC_DAILINK_REG(hdmi),
+-	},
+-	{
+-		.name = "DP",
+-		.stream_name = "DP Stereo",
+-		.playback_only = true,
+-		SND_SOC_DAILINK_REG(dp),
++static struct snd_soc_dai_link clt_hdmi_link = {
++	.name = "HDMI",
++	.stream_name = "HDMI Stereo",
++	.playback_only = true,
++	SND_SOC_DAILINK_REG(hdmi),
++};
++
++static int clt_hdmi_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct clt_hdmi_pdata *pdata = dev_get_platdata(dev);
++	struct snd_soc_card *card;
++	struct snd_soc_dai_link *link;
++	int ret;
++
++	if (!pdata || !pdata->cpu_np)
++		return -EINVAL;
++
++	card = devm_kzalloc(dev, sizeof(*card), GFP_KERNEL);
++	if (!card)
++		return -ENOMEM;
++
++	link = devm_kmemdup(dev, &clt_hdmi_link, sizeof(*link), GFP_KERNEL);
++	if (!link)
++		return -ENOMEM;
++
++	link->cpus = devm_kmemdup(dev, clt_hdmi_link.cpus,
++				  sizeof(*link->cpus), GFP_KERNEL);
++	if (!link->cpus)
++		return -ENOMEM;
++	link->cpus->of_node = pdata->cpu_np;
++	link->platforms = NULL;
++	link->num_platforms = 0;
++
++	card->dev = dev;
++	card->owner = THIS_MODULE;
++	card->driver_name = "charlotte-hdmi";
++	card->name = "charlotte-hdmi";
++	card->long_name = "HUAWEI Kirin 9000C HDMI Audio";
++	card->dai_link = link;
++	card->num_links = 1;
++
++	ret = devm_snd_soc_register_card(dev, card);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to register HDMI card\n");
++
++	dev_info(dev, "registered %s\n", card->name);
++	return 0;
++}
++
++static struct platform_driver clt_hdmi_driver = {
++	.probe = clt_hdmi_probe,
++	.driver = {
++		.name = "charlotte-hdmi-audio",
++		.pm = &snd_soc_pm_ops,
+ 	},
+ };
+ 
+@@ -107,9 +107,10 @@
+ 	struct device *dev = &pdev->dev;
+ 	struct device_node *np = dev->of_node;
+ 	struct device_node *cpu_np, *codec_np;
+-	struct clt_machine_priv *priv;
+-	struct snd_soc_dai_link *links;
+-	int i, ret;
++	struct clt_analog_priv *priv;
++	struct snd_soc_dai_link *link;
++	struct clt_hdmi_pdata hdmi_pdata;
++	int ret;
+ 
+ 	cpu_np = of_parse_phandle(np, "hisilicon,asp-cpu", 0);
+ 	if (!cpu_np) {
+@@ -130,39 +131,72 @@
+ 		return -ENOMEM;
+ 	}
+ 
+-	links = devm_kmemdup(dev, clt_dai_links, sizeof(clt_dai_links),
+-			     GFP_KERNEL);
+-	if (!links) {
++	link = devm_kmemdup(dev, &clt_analog_link, sizeof(*link), GFP_KERNEL);
++	if (!link) {
+ 		of_node_put(cpu_np);
+ 		of_node_put(codec_np);
+ 		return -ENOMEM;
+ 	}
+-
+-	for (i = 0; i < ARRAY_SIZE(clt_dai_links); i++) {
+-		links[i].cpus->of_node = cpu_np;
+-		links[i].platforms->of_node = cpu_np;
++	link->cpus = devm_kmemdup(dev, clt_analog_link.cpus,
++				  sizeof(*link->cpus), GFP_KERNEL);
++	link->codecs = devm_kmemdup(dev, clt_analog_link.codecs,
++				    sizeof(*link->codecs), GFP_KERNEL);
++	if (!link->cpus || !link->codecs) {
++		of_node_put(cpu_np);
++		of_node_put(codec_np);
++		return -ENOMEM;
+ 	}
+-	links[0].codecs->of_node = codec_np;
++	link->cpus->of_node = cpu_np;
++	link->codecs->of_node = codec_np;
++	link->platforms = NULL;
++	link->num_platforms = 0;
+ 
+ 	priv->card.dev = dev;
+ 	priv->card.owner = THIS_MODULE;
+-	priv->card.name = "analog-less-machine-card";
+-	priv->card.long_name = "HUAWEI QingYun W515x Kirin 9000C Audio";
+-	priv->card.dai_link = links;
+-	priv->card.num_links = ARRAY_SIZE(clt_dai_links);
+-	priv->card.late_probe = clt_machine_late_probe;
++	priv->card.driver_name = "charlotte-audio";
++	priv->card.name = "charlotte-analog";
++	priv->card.long_name = "HUAWEI Kirin 9000C Analog Audio";
++	priv->card.dai_link = link;
++	priv->card.num_links = 1;
+ 	snd_soc_card_set_drvdata(&priv->card, priv);
+ 
+ 	ret = devm_snd_soc_register_card(dev, &priv->card);
+-	of_node_put(cpu_np);
+ 	of_node_put(codec_np);
+-	if (ret)
+-		return dev_err_probe(dev, ret, "failed to register sound card\n");
++	if (ret) {
++		of_node_put(cpu_np);
++		return dev_err_probe(dev, ret, "failed to register analog card\n");
++	}
++
++	/* Spawn standalone HDMI audio card (hw:1,0) */
++	priv->cpu_np = cpu_np;
++	hdmi_pdata.cpu_np = cpu_np;
++	priv->hdmi_pdev = platform_device_register_data(dev, "charlotte-hdmi-audio",
++							PLATFORM_DEVID_NONE,
++							&hdmi_pdata,
++							sizeof(hdmi_pdata));
++	if (IS_ERR(priv->hdmi_pdev)) {
++		dev_warn(dev, "failed to register HDMI audio child device: %ld\n",
++			 PTR_ERR(priv->hdmi_pdev));
++		priv->hdmi_pdev = NULL;
++	}
+ 
+-	dev_info(dev, "registered %s (W515x onboard audio)\n", priv->card.name);
++	dev_info(dev, "registered %s (standard ALSA dual-card audio)\n",
++		 priv->card.name);
+ 	return 0;
+ }
+ 
++static void clt_machine_remove(struct platform_device *pdev)
++{
++	struct snd_soc_card *card = platform_get_drvdata(pdev);
++	struct clt_analog_priv *priv = card ? snd_soc_card_get_drvdata(card) : NULL;
++
++	if (priv) {
++		if (priv->hdmi_pdev)
++			platform_device_unregister(priv->hdmi_pdev);
++		of_node_put(priv->cpu_np);
++	}
++}
++
+ static const struct of_device_id clt_machine_of_match[] = {
+ 	{ .compatible = "hisilicon,charlotte-w515x-audio" },
+ 	{ }
+@@ -171,13 +205,38 @@
+ 
+ static struct platform_driver clt_machine_driver = {
+ 	.probe = clt_machine_probe,
++	.remove = clt_machine_remove,
+ 	.driver = {
+-		.name = "analog-less-machine",
++		.name = "charlotte-audio",
+ 		.of_match_table = clt_machine_of_match,
+ 		.pm = &snd_soc_pm_ops,
+ 	},
+ };
+-module_platform_driver(clt_machine_driver);
++
++static int __init clt_machine_init(void)
++{
++	int ret;
++
++	ret = platform_driver_register(&clt_hdmi_driver);
++	if (ret)
++		return ret;
++
++	ret = platform_driver_register(&clt_machine_driver);
++	if (ret) {
++		platform_driver_unregister(&clt_hdmi_driver);
++		return ret;
++	}
++	return 0;
++}
++
++static void __exit clt_machine_exit(void)
++{
++	platform_driver_unregister(&clt_machine_driver);
++	platform_driver_unregister(&clt_hdmi_driver);
++}
++
++module_init(clt_machine_init);
++module_exit(clt_machine_exit);
+ 
+ MODULE_LICENSE("GPL");
+-MODULE_DESCRIPTION("HiSilicon Kirin 9000C W515x ASoC machine driver");
++MODULE_DESCRIPTION("HiSilicon Kirin 9000C W515x standard ASoC machine driver");
