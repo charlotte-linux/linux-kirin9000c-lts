@@ -117,3 +117,7 @@ CONFIG_USB_NET_QMI_WWAN=m
 CONFIG_USB_SERIAL_CH341=m
 CONFIG_USB_SERIAL_FTDI_SIO=m
 CONFIG_USB_SERIAL_PL2303=m
+
+# --- Power Management Debug (enables /sys/power/pm_test dry-runs) ---
+CONFIG_PM_DEBUG=y
+CONFIG_PM_SLEEP_DEBUG=y

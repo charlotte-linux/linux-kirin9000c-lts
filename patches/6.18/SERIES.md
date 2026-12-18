@@ -53,6 +53,10 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0046` | `drm/charlotte: read real HDMI EDID from DT-configured LT9611UX bridge` | Local (Phase 4D/HDMI) |
 | `0047` | `efi/libstub: charlotte: quiesce onboard xHCI DMA after ExitBootServices` | Local (Phase 4D/Hardening) |
 | `0048` | `pci: charlotte: extend deferred ASM1064 link-up rescan poll to 120s` | Local (Phase 4D/SATA) |
+| `0049` | `usb: dwc3 & xhci-plat: honor wakeup-source, IRQ wake, and level-IRQ storm guard for s2idle` | Local (Phase 4E/PM) |
+| `0050` | `scsi: ufs: charlotte: default rpm_lvl/spm_lvl to UFS_PM_LVL_0 for s2idle` | Local (Phase 4E/PM) |
+| `0051` | `pci: charlotte: mask correctable AER RxErr on root port` | Local (Phase 4E/PM) |
+| `0052` | `drm/charlotte: control LT9611UX HDMI output on CRTC DPMS and s2idle` | Local (Phase 4E/PM) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)

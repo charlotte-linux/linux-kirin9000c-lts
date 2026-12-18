@@ -1,0 +1,23 @@
+Subject: [PATCH 0051] pci: charlotte: mask correctable AER RxErr on root port
+
+After s2idle resume, the Kirin 9000C PCIe0 root port [19e5:36b0] attached to
+the ASM1064 SATA controller emits Correctable Receiver Error (RxErr) AER
+messages every ~2s. Mask PCI_ERR_COR_RCVR in PCI_ERR_COR_MASK when bringing
+up/retraining the link (preserved across suspend/resume by pci_save_aer_state).
+---
+diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
+index c2bbfbb1f..ccaae69be 100644
+--- a/drivers/pci/controller/dwc/pcie-charlotte.c
++++ b/drivers/pci/controller/dwc/pcie-charlotte.c
+@@ -749,6 +749,11 @@ static void clt_retrain_to_max_speed(struct dw_pcie *pci)
+ 	dw_pcie_writew_dbi(pci, PCI_SEC_STATUS, 0xffff);
+ 	aer_cap = dw_pcie_find_ext_capability(pci, PCI_EXT_CAP_ID_ERR);
+ 	if (aer_cap) {
++		u32 cor_mask = dw_pcie_readl_dbi(pci, aer_cap + PCI_ERR_COR_MASK);
++
++		/* Mask Correctable Receiver Error (RxErr) to avoid post-resume log spam */
++		cor_mask |= PCI_ERR_COR_RCVR;
++		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_MASK, cor_mask);
+ 		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_UNCOR_STATUS, 0xffffffff);
+ 		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_STATUS, 0xffffffff);
+ 		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_ROOT_STATUS, 0xffffffff);
