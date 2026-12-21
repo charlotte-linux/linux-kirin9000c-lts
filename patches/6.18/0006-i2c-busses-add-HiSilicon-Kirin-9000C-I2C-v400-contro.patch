@@ -1,4 +1,4 @@
-From 5fec08e9a43df29aa99ed3f0ef0a5c7810873ac7 Mon Sep 17 00:00:00 2001
+From a71c51b67dcbdc603b464d12a15e4279a6fb5415 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 12:17:42 +0800
 Subject: [PATCH] i2c: busses: add HiSilicon Kirin 9000C I2C v400 controller

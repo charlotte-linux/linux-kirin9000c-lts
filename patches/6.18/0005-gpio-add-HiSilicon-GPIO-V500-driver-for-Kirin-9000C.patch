@@ -1,4 +1,4 @@
-From a701fab4b0f2b1b77bbc07145b001c52fb1dfa05 Mon Sep 17 00:00:00 2001
+From 4d14ad1d8fe74f005e455c9bb4cbcee4eea756f8 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 12:17:41 +0800
 Subject: [PATCH] gpio: add HiSilicon GPIO V500 driver for Kirin 9000C

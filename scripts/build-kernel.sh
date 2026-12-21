@@ -6,6 +6,7 @@ SRC_DIR="${2:?}"
 OBJ_DIR="${3:?}"
 OUT_DIR="${4:?}"
 JOBS="${5:-$(nproc)}"
+DTB="${DTB:-charlotte-w515x.dtb}"
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 LOCALVER=""
@@ -33,15 +34,24 @@ else
     echo "[build] Reusing existing $OBJ_DIR/.config (set RECONFIG=1 to regenerate)"
 fi
 
-echo "[build] Building Image, hisilicon/charlotte-w515x.dtb, and modules (-j${JOBS}) ..."
+dtb_targets=("hisilicon/${DTB}")
+if [[ "$DTB" != "charlotte-9000c.dtb" && -f "${SRC_DIR}/arch/arm64/boot/dts/hisilicon/charlotte-9000c.dts" ]]; then
+    dtb_targets+=("hisilicon/charlotte-9000c.dtb")
+fi
+
+echo "[build] Building Image, ${dtb_targets[*]}, and modules (-j${JOBS}) ..."
 make -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 LOCALVERSION="${LOCALVER}" -j"${JOBS}" \
-    Image hisilicon/charlotte-w515x.dtb modules
+    Image "${dtb_targets[@]}" modules
 
 KREL="$(make -s -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 LOCALVERSION="${LOCALVER}" kernelrelease)"
 echo "[build] Staging artifacts for ${KREL} -> ${OUT_DIR}"
 
 cp -v "${OBJ_DIR}/arch/arm64/boot/Image" "${OUT_DIR}/vmlinuz-${KREL}"
-cp -v "${OBJ_DIR}/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dtb" "${OUT_DIR}/dtb-${KREL}"
+cp -v "${OBJ_DIR}/arch/arm64/boot/dts/hisilicon/${DTB}" "${OUT_DIR}/dtb-${KREL}"
+mkdir -p "${OUT_DIR}/dtbs"
+for t in "${dtb_targets[@]}"; do
+    cp -f "${OBJ_DIR}/arch/arm64/boot/dts/${t}" "${OUT_DIR}/dtbs/"
+done
 cp -v "${OBJ_DIR}/System.map" "${OUT_DIR}/System.map-${KREL}"
 cp -v "${OBJ_DIR}/.config" "${OUT_DIR}/config-${KREL}"
 

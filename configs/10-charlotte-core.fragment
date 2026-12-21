@@ -70,11 +70,9 @@ CONFIG_CPU_FREQ_GOV_ONDEMAND=y
 CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y
 CONFIG_ARM_CHARLOTTE_CPUFREQ=y
 
-# Early EFI framebuffer (match verified GXDE-OS config until Phase 2 native DPU DRM)
+# Early EFI framebuffer (DRM core enabled in 20-charlotte-phase2-drm.fragment)
 CONFIG_FB=y
 CONFIG_FB_EFI=y
 CONFIG_FB_SIMPLE=y
 CONFIG_FRAMEBUFFER_CONSOLE=y
-CONFIG_DRM=y
-CONFIG_DRM_FBDEV_EMULATION=y
 # CONFIG_DRM_SIMPLEDRM is not set

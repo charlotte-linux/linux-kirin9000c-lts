@@ -1,4 +1,4 @@
-From c6c6d2974e31a07e4afadb3406a378daeef0640a Mon Sep 17 00:00:00 2001
+From 146cac785d527ab6d98bc33a8f1e865fbea0ee29 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 12:17:43 +0800
 Subject: [PATCH] ufs: charlotte: add HUF S per-core queues, UniPro window, and

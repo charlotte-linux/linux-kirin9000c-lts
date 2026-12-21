@@ -1,6 +1,6 @@
-From 25542f6a42bfe759c952122a7b6c0b9ce76ea1aa Mon Sep 17 00:00:00 2001
+From f7c512cec41d52bd33a6909751e2aeade11e6375 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:45 +0800
+Date: Mon, 21 Dec 2026 13:14:14 +0800
 Subject: [PATCH] ASoC: hisilicon: add Kirin 9000C ASP dual-card audio and
  HWCXEXT codec
 

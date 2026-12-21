@@ -1,4 +1,4 @@
-From 6c69d9db744057cdc22c210530564f53f3ed0c62 Mon Sep 17 00:00:00 2001
+From 1e035f7a82118d7530fedd94bb639152706f1621 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 12:17:42 +0800
 Subject: [PATCH] platform/arm64: add charlotte EC hub RTC and hwmon driver

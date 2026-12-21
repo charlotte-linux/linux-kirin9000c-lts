@@ -1,6 +1,6 @@
-From b5580f14b2d07d5101577d3b470b4ccf9e79857f Mon Sep 17 00:00:00 2001
+From 5ce8454c12423fab6451cc3845b04c8a3b7dc701 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:45 +0800
+Date: Mon, 21 Dec 2026 13:14:14 +0800
 Subject: [PATCH] drm/hisilicon: add Kirin 9000C DPU DRM/KMS and standalone
  LT9611UX bridge
 
@@ -9,9 +9,9 @@ Subject: [PATCH] drm/hisilicon: add Kirin 9000C DPU DRM/KMS and standalone
  drivers/gpu/drm/hisilicon/Makefile            |    1 +
  drivers/gpu/drm/hisilicon/charlotte/Kconfig   |   16 +
  drivers/gpu/drm/hisilicon/charlotte/Makefile  |    2 +
- .../hisilicon/charlotte/charlotte_dpu_drm.c   | 1849 +++++++++++++++++
+ .../hisilicon/charlotte/charlotte_dpu_drm.c   | 1692 +++++++++++++++++
  .../charlotte/charlotte_lt9611ux_bridge.c     |  486 +++++
- 6 files changed, 2355 insertions(+)
+ 6 files changed, 2198 insertions(+)
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/Kconfig
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/Makefile
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
@@ -71,10 +71,10 @@ index 000000000..f5373bd0b
 +obj-$(CONFIG_DRM_HISI_CHARLOTTE) += charlotte_lt9611ux_bridge.o charlotte_dpu_drm.o
 diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
 new file mode 100644
-index 000000000..dc871c5af
+index 000000000..3eb0cb998
 --- /dev/null
 +++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
-@@ -0,0 +1,1849 @@
+@@ -0,0 +1,1692 @@
 +// SPDX-License-Identifier: GPL-2.0
 +/*
 + * HiSilicon Kirin 9000C ("charlotte") DPU v700 Atomic DRM/KMS driver.
@@ -172,7 +172,6 @@ index 000000000..dc871c5af
 +
 +/* DACC, CMDLIST, DBCU, DPP, ITF_CH & DM SRAM offsets (vendor soc_dpu_define.h) */
 +#define DPU_CMDLIST_OFF			0x012000
-+#define DPU_GLB0_OFF			0x013000
 +#define DPU_DBCU_OFF			0x019000
 +#define DPU_DM_SCENE0_OFF		0x035400
 +#define DPU_DM_SCENE1_OFF		0x034400
@@ -291,20 +290,13 @@ index 000000000..dc871c5af
 +	u32 flip_latched_frames;
 +	u32 flip_wait_frames;
 +	struct drm_pending_vblank_event *pending_event;
-+	u32 last_test_live_addrl;
-+	u32 last_test_curad;
-+	u32 last_test_ints;
-+	s64 last_test_vsync_delta;
-+
-+	/* Hardware snapshot captured via staged sysfs probe */
++	/* Hardware snapshot captured at probe */
 +	u32 probed_mask;
 +	u32 snap_ldi_ctrl;
 +	u32 snap_ldi_frm_msk;
 +	u32 snap_vstate;
 +	u32 snap_itf_ints;
 +	u32 snap_itf_msk;
-+	u32 snap_glb0_0;
-+	u32 snap_glb0_4;
 +	u32 snap_dmc_clksel0;
 +	u32 snap_dmc_clken0;
 +	u32 snap_dmc_cfg0;
@@ -1144,99 +1136,6 @@ index 000000000..dc871c5af
 +	return IRQ_HANDLED;
 +}
 +
-+/* Staged hardware probe triggered from sysfs after rootfs & logging are live */
-+static ssize_t probe_stage_store(struct device *dev,
-+				 struct device_attribute *attr,
-+				 const char *buf, size_t count)
-+{
-+	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
-+	int ret;
-+
-+	if (sysfs_streq(buf, "dsi0")) {
-+		dpu->snap_ldi_ctrl    = dpu_readl(dpu, DPU_DSI0_LDI_CTRL);
-+		dpu->snap_ldi_frm_msk = dpu_readl(dpu, DPU_DSI0_LDI_FRM_MSK);
-+		dpu->snap_vstate      = dpu_readl(dpu, DPU_DSI0_VSTATE);
-+		dpu->snap_itf_ints    = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INTS);
-+		dpu->snap_itf_msk     = dpu_readl(dpu, DPU_DSI0_CPU_ITF_INT_MSK);
-+		dpu->probed_mask |= BIT(0);
-+		dev_info(dev,
-+			 "probe dsi0 OK: ldi_ctrl=%#x frm_msk=%#x vstate=%#x ints=%#x msk=%#x\n",
-+			 dpu->snap_ldi_ctrl, dpu->snap_ldi_frm_msk,
-+			 dpu->snap_vstate, dpu->snap_itf_ints,
-+			 dpu->snap_itf_msk);
-+	} else if (sysfs_streq(buf, "glb0")) {
-+		dpu->snap_glb0_0 = dpu_readl(dpu, DPU_GLB0_OFF + 0x0);
-+		dpu->snap_glb0_4 = dpu_readl(dpu, DPU_GLB0_OFF + 0x4);
-+		dpu->probed_mask |= BIT(1);
-+		dev_info(dev, "probe glb0 OK: glb0[0]=%#x glb0[4]=%#x\n",
-+			 dpu->snap_glb0_0, dpu->snap_glb0_4);
-+	} else if (sysfs_streq(buf, "dmc0")) {
-+		dpu->snap_dmc_clksel0 = dpu_readl(dpu, DPU_DMC_CLK_SEL(0));
-+		dpu->snap_dmc_clken0  = dpu_readl(dpu, DPU_DMC_CLK_EN(0));
-+		dpu->snap_dmc_cfg0    = dpu_readl(dpu, DPU_DMC_CTL_CFG_MODE0(0));
-+		dpu->probed_mask |= BIT(2);
-+		dev_info(dev, "probe dmc0 OK: clksel0=%#x clken0=%#x cfg0=%#x\n",
-+			 dpu->snap_dmc_clksel0, dpu->snap_dmc_clken0,
-+			 dpu->snap_dmc_cfg0);
-+	} else if (sysfs_streq(buf, "dm0")) {
-+		u32 ln;
-+
-+		dpu->snap_dm0_cmdnext   = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_CMDLIST_NEXT_ADDR_OFF);
-+		dpu->snap_dm0_layernum  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_SCENE_LAYER_NUM_OFF);
-+		dpu->snap_dm0_ovsize    = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_OV_IMG_WIDTH_OFF);
-+		dpu->snap_dm0_l0_size   = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_HEIGHT_OFF(0));
-+		dpu->snap_dm0_l0_dmasel = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_DMA_SEL_OFF(0));
-+		dpu->snap_dm0_l0_addrh  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR3_H_OFF(0));
-+		dpu->snap_dm0_l0_addrl  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR0_L_OFF(0));
-+		dpu->snap_dm0_l0_stride = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_STRIDE0_OFF(0));
-+		dpu->probed_mask |= BIT(3);
-+		dev_info(dev,
-+			 "probe dm0 OK: cmd=%#x layers=%#x ov=%#x l0(size=%#x fmt=%#x addr=%#x:%#x stride=%#x)\n",
-+			 dpu->snap_dm0_cmdnext, dpu->snap_dm0_layernum,
-+			 dpu->snap_dm0_ovsize, dpu->snap_dm0_l0_size,
-+			 dpu->snap_dm0_l0_dmasel, dpu->snap_dm0_l0_addrh,
-+			 dpu->snap_dm0_l0_addrl, dpu->snap_dm0_l0_stride);
-+		for (ln = 0; ln < 4; ln++) {
-+			u32 al = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR0_L_OFF(ln));
-+			u32 ah = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR3_H_OFF(ln)) & 0xff;
-+			u32 st = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_STRIDE0_OFF(ln));
-+			u64 addr = ((u64)ah << 32) | al;
-+			if (addr || st)
-+				dev_info(dev, "  dm0 layer%u: addr=%#llx stride=%#x\n",
-+					 ln, (unsigned long long)addr, st);
-+		}
-+	} else if (sysfs_streq(buf, "irq")) {
-+		if (dpu->dsi_irq <= 0)
-+			return -ENODEV;
-+		if (!dpu->irq_requested) {
-+			dpu_writel(dpu, DPU_DSI0_CPU_ITF_INT_MSK, ~0U);
-+			dpu_writel(dpu, DPU_DSI0_CPU_ITF_INTS, ~0U);
-+			ret = devm_request_irq(dev, dpu->dsi_irq,
-+					       charlotte_dpu_dsi_isr,
-+					       IRQF_SHARED, dev_name(dev), dpu);
-+			if (ret) {
-+				dev_warn(dev, "probe irq %d failed: %d\n",
-+					 dpu->dsi_irq, ret);
-+				return ret;
-+			}
-+			dpu->irq_requested = true;
-+		}
-+		if (drm_crtc_vblank_get(&dpu->crtc) == 0) {
-+			msleep(100);
-+			drm_crtc_vblank_put(&dpu->crtc);
-+		}
-+		dpu->probed_mask |= BIT(4);
-+		dev_info(dev, "probe irq OK: dsi_irq=%d vsync_100ms=%lld\n",
-+			 dpu->dsi_irq,
-+			 (long long)atomic64_read(&dpu->vsync_count));
-+	} else {
-+		return -EINVAL;
-+	}
-+
-+	return count;
-+}
-+static DEVICE_ATTR_WO(probe_stage);
-+
 +static const char *charlotte_flip_mode_name(enum charlotte_flip_mode mode)
 +{
 +	switch (mode) {
@@ -1259,14 +1158,14 @@ index 000000000..dc871c5af
 +		"mode=%s flip_mode=%s clear_fb_dbg=%d vstate_guard=%d probed_mask=%#x gop=%#llx (%ux%u stride=%u iomem=%d mapped=%d)\n"
 +		"dsi_irq=%d irq_req=%d vsync_count=%lld vact0_count=%lld flip_count=%lld sync_us=%u blit_us=%u max_blit_us=%u\n"
 +		"dsi0: ldi_ctrl=%#x ldi_frm_msk=%#x vstate=%#x itf_ints=%#x itf_msk=%#x\n"
-+		"glb0: r0=%#x r4=%#x dmc0: clksel=%#x clken=%#x cfg0=%#x\n"
++		"dmc0: clksel=%#x clken=%#x cfg0=%#x\n"
 +		"dm0: cmdnext=%#x layernum=%#x ovsize=%#x\n"
 +		"dm0_l0: size=%#x dmasel=%#x botcrop=%#x addrh=%#x addrl=%#x stride=%#x\n"
 +		"cmdlist_live: ready=%d ch0_ctrl=%#x ch0_st=%#x staad=%#x curad=%#x ints=%#x same_byp=%#x live_addrl=%#x\n"
 +		"dbcu_live: axi_sel=%#x mmu0=%#x mmu56=%#x dpp0_dbg=%#x itf0_dbg=%#x\n"
 +		"uefi_hdr(%d): flag=%#x next=%#x items=%#x list=%#x\n"
 +		"uefi_hdr2(%d): flag=%#x next=%#x items=%#x list=%#x reg_cmd_dma=%#llx items=%u\n"
-+		"cmd_dma0=%#llx last_fb=%#llx fourcc=%#x test(live=%#x curad=%#x ints=%#x vsync_d=%lld)\n"
++		"cmd_dma0=%#llx last_fb=%#llx fourcc=%#x\n"
 +		"gem: dma=%lld (%lld KiB) shmem=%lld (%lld KiB) shmem_offscreen=%d\n",
 +		dpu->hw_direct ? "direct-cmdlist" : "gop-shadow",
 +		charlotte_flip_mode_name(dpu->flip_mode),
@@ -1283,7 +1182,6 @@ index 000000000..dc871c5af
 +		dpu->last_sync_us, dpu->last_blit_us, dpu->max_blit_us,
 +		dpu->snap_ldi_ctrl, dpu->snap_ldi_frm_msk, dpu->snap_vstate,
 +		dpu->snap_itf_ints, dpu->snap_itf_msk,
-+		dpu->snap_glb0_0, dpu->snap_glb0_4,
 +		dpu->snap_dmc_clksel0, dpu->snap_dmc_clken0, dpu->snap_dmc_cfg0,
 +		dpu->snap_dm0_cmdnext, dpu->snap_dm0_layernum,
 +		dpu->snap_dm0_ovsize,
@@ -1314,8 +1212,6 @@ index 000000000..dc871c5af
 +		(unsigned long long)dpu->cmd_dma[0],
 +		(unsigned long long)dpu->last_fb_paddr,
 +		dpu->last_fb_fourcc,
-+		dpu->last_test_live_addrl, dpu->last_test_curad,
-+		dpu->last_test_ints, (long long)dpu->last_test_vsync_delta,
 +		(long long)atomic64_read(&dpu->gem_dma_count),
 +		(long long)(atomic64_read(&dpu->gem_dma_bytes) >> 10),
 +		(long long)atomic64_read(&dpu->gem_shmem_count),
@@ -1369,58 +1265,6 @@ index 000000000..dc871c5af
 +	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
 +	bool val;
 +	int ret;
-+
-+	if (sysfs_streq(buf, "test")) {
-+		size_t sz = (size_t)dpu->gop_stride * dpu->gop_height;
-+		dma_addr_t test_dma;
-+		void *test_vaddr;
-+		s64 v0, v1;
-+		u32 y, x;
-+
-+		if (!dpu->cmdlist_ready)
-+			return -ENODEV;
-+
-+		test_vaddr = dma_alloc_wc(dev, sz, &test_dma, GFP_KERNEL);
-+		if (!test_vaddr)
-+			return -ENOMEM;
-+
-+		/* Vivid cyan-to-green horizontal gradient in ABGR8888 ([R,G,B,A]) */
-+		for (y = 0; y < dpu->gop_height; y++) {
-+			u32 *row = (u32 *)((u8 *)test_vaddr + (size_t)y * dpu->gop_stride);
-+			u32 px = 0xff000000U | (((255U * y) / dpu->gop_height) << 16) |
-+				 (0xd0U << 8) | 0x20U;
-+			for (x = 0; x < dpu->gop_width; x++)
-+				row[x] = px;
-+		}
-+
-+		v0 = atomic64_read(&dpu->vsync_count);
-+		dev_info(dev, "cmdlist_test: flipping to %#llx (ABGR8888) for 200ms...\n",
-+			 (unsigned long long)test_dma);
-+		charlotte_dpu_hw_flip_raw(dpu, test_dma, dpu->gop_stride,
-+					  DRM_FORMAT_ABGR8888);
-+		msleep(200);
-+		v1 = atomic64_read(&dpu->vsync_count);
-+
-+		dpu->last_test_live_addrl =
-+			dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR0_L_OFF(0));
-+		dpu->last_test_curad = dpu_readl(dpu, DPU_CMD_CH_CURAD(0));
-+		dpu->last_test_ints = dpu_readl(dpu, DPU_CMD_CH_INTS(0));
-+		dpu->last_test_vsync_delta = v1 - v0;
-+
-+		dev_info(dev,
-+			 "cmdlist_test: expected=%#x live_addrl=%#x curad=%#x ints=%#x vstate=%#x vsync_delta=%lld\n",
-+			 lower_32_bits(test_dma), dpu->last_test_live_addrl,
-+			 dpu->last_test_curad, dpu->last_test_ints,
-+			 dpu_readl(dpu, DPU_DSI0_VSTATE),
-+			 (long long)dpu->last_test_vsync_delta);
-+
-+		/* Revert cleanly to UEFI GOP cmdlist before freeing test buffer */
-+		if (dpu->snap_dm0_cmdnext)
-+			charlotte_dpu_commit_cmdlist_addr(dpu, dpu->snap_dm0_cmdnext);
-+		msleep(50);
-+		dma_free_wc(dev, sz, test_vaddr, test_dma);
-+		return count;
-+	}
 +
 +	ret = kstrtobool(buf, &val);
 +	if (ret)
@@ -1487,7 +1331,6 @@ index 000000000..dc871c5af
 +
 +static struct attribute *charlotte_dpu_attrs[] = {
 +	&dev_attr_hw_state.attr,
-+	&dev_attr_probe_stage.attr,
 +	&dev_attr_hw_direct.attr,
 +	&dev_attr_flip_mode.attr,
 +	NULL,

@@ -38,9 +38,15 @@ docs/          硬件测绘记录、Maleoon 910 ABI 笔记与适配日志
 
 ```bash
 make check-deps
-make prepare TRACK=6.18   # 下载 v6.18.68 并按序应用 patches/6.18/
-make build   TRACK=6.18   # 合并 configs/*.fragment 并编译 Image、DTB 与模块
+make prepare TRACK=6.18           # 下载 v6.18.68 并按序应用 patches/6.18/
+make build   TRACK=6.18           # 合并 configs/*.fragment 并编译 Image、DTB 与模块
+sudo make install TRACK=6.18      # 安装到 /boot、/lib/modules 并自动生成 initramfs
 ```
+
+`make install` 支持通过环境变量自定义行为：
+- `BOOT_DIR=/boot/kirin-mainline`：自定义内核与 DTB 安装目录（默认 `/boot`）
+- `DTB=charlotte-w515x.dtb`：选择打包的板级设备树
+- `UPDATE_GRUB=1`：安装后同步刷新系统 GRUB 配置（双系统场景默认关闭以免覆盖原厂 GRUB）
 
 编译产物会归档到 `out/6.18/`，包含：
 - `vmlinuz-6.18.68-kirin9000c-lts`

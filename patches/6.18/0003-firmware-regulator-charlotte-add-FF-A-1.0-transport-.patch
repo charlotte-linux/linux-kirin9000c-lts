@@ -1,4 +1,4 @@
-From 1a162268cb6caefdf8df21717cee2907d10ee009 Mon Sep 17 00:00:00 2001
+From f4917535d95920100255b0dc236cb7171db18ee8 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 12:17:40 +0800
 Subject: [PATCH] firmware/regulator: charlotte: add FF-A 1.0 transport and IP
