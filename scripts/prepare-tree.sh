@@ -42,11 +42,4 @@ else
     echo "[prepare] No numbered patches in patches/${TRACK}/ yet."
 fi
 
-# Sync staged DTS files if present
-if [[ -d "${REPO_ROOT}/dts/hisilicon" ]]; then
-    for f in "${REPO_ROOT}/dts/hisilicon"/*.dts "${REPO_ROOT}/dts/hisilicon"/*.dtsi; do
-        cp -v "$f" "${SRC_DIR}/arch/arm64/boot/dts/hisilicon/"
-    done
-fi
-
 echo "[prepare] Tree ready at $SRC_DIR (HEAD=$(git -C "$SRC_DIR" rev-parse --short HEAD))"

@@ -1,0 +1,1260 @@
+From a812c756a29ccb6bf1d3af6a1546824d10d20ec3 Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 12:17:46 +0800
+Subject: [PATCH] arm64: dts: hisilicon: add Kirin 9000C SoC and W515x board
+ device trees
+
+---
+ arch/arm64/boot/dts/hisilicon/Makefile        |   2 +
+ .../boot/dts/hisilicon/charlotte-9000c.dts    |  51 ++
+ .../boot/dts/hisilicon/charlotte-w515x.dts    | 611 ++++++++++++++++++
+ arch/arm64/boot/dts/hisilicon/charlotte.dtsi  | 546 ++++++++++++++++
+ 4 files changed, 1210 insertions(+)
+ create mode 100644 arch/arm64/boot/dts/hisilicon/charlotte-9000c.dts
+ create mode 100644 arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
+ create mode 100644 arch/arm64/boot/dts/hisilicon/charlotte.dtsi
+
+diff --git a/arch/arm64/boot/dts/hisilicon/Makefile b/arch/arm64/boot/dts/hisilicon/Makefile
+index f4d68caeb..aba2f483c 100644
+--- a/arch/arm64/boot/dts/hisilicon/Makefile
++++ b/arch/arm64/boot/dts/hisilicon/Makefile
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0
++dtb-$(CONFIG_ARCH_HISI) += charlotte-9000c.dtb
+ dtb-$(CONFIG_ARCH_HISI) += hi3660-hikey960.dtb
+ dtb-$(CONFIG_ARCH_HISI) += hi3670-hikey970.dtb
+ dtb-$(CONFIG_ARCH_HISI) += hi3798cv200-poplar.dtb
+@@ -6,3 +7,4 @@ dtb-$(CONFIG_ARCH_HISI) += hi6220-hikey.dtb
+ dtb-$(CONFIG_ARCH_HISI) += hip05-d02.dtb
+ dtb-$(CONFIG_ARCH_HISI) += hip06-d03.dtb
+ dtb-$(CONFIG_ARCH_HISI) += hip07-d05.dtb
++dtb-$(CONFIG_ARCH_HISI) += charlotte-w515x.dtb
+diff --git a/arch/arm64/boot/dts/hisilicon/charlotte-9000c.dts b/arch/arm64/boot/dts/hisilicon/charlotte-9000c.dts
+new file mode 100644
+index 000000000..981e09986
+--- /dev/null
++++ b/arch/arm64/boot/dts/hisilicon/charlotte-9000c.dts
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal HiSilicon Kirin 9000C ("charlotte") board.
++ *
++ * Boot chain on this device:
++ *   fastboot -> UEFI payload in a fake Android boot.img -> GRUB
++ *            -> Linux Image + this DTB
++ *
++ * The live firmware passes the UEFI memory map in /chosen, so the memory
++ * node below is only a fallback for direct non-EFI boot.  The firmware
++ * reserved regions are described in charlotte.dtsi.
++ */
++
++/dts-v1/;
++
++#include "charlotte.dtsi"
++
++/ {
++	model = "HUAWEI Kirin 9000C";
++	compatible = "hisilicon,charlotte";
++
++	aliases {
++		serial0 = &uart0;
++	};
++
++	chosen {
++		/*
++		 * Do not use the V500 earlycon by default: UART0 may not be
++		 * initialized by UEFI and earlycon polling can hang before the
++		 * framebuffer appears.  console=tty0 is the video path.
++		 * The V500 earlycon remains available for a UART-equipped
++		 * debug setup with earlycon=uart_v500,0xff894000.
++		 */
++		bootargs = "console=tty0 keep_bootcon loglevel=7";
++		stdout-path = &uart0;
++	};
++
++	memory@400000 {
++		device_type = "memory";
++		reg = <0x0 0x400000 0x0 0xbffa0000>;
++	};
++};
++
++/*
++ * UFS bring-up probe: enable the controller node so the scaffold driver can
++ * perform read-only register sanity checks.  Remove this override once the
++ * real HUF S port lands.
++ */
++&ufs {
++	status = "okay";
++};
+diff --git a/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts b/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
+new file mode 100644
+index 000000000..387f6734b
+--- /dev/null
++++ b/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
+@@ -0,0 +1,611 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * HUAWEI QingYun W515x-B016 (mainboard SP1PANGUXM, Kirin 9000C / "charlotte")
++ *
++ * Phase 0 + Phase 1 hardware profile:
++ * - 12 CPU cores (3 clusters: 418-1530 / 418-2150 / 1239-2487 MHz) + KVM VHE
++ * - Samsung UFS (HUF-S HS-G4) + USB 3.0 (DWC3 + xHCI + RTL8153 GbE)
++ * - PCIe0 onboard ASMedia ASM1064 SATA AHCI (reset via gpio1 pin 14)
++ * - Peripheral CRG clocks (0xffb85000) & FF-A IP power-domain regulators
++ * - 10 HiV500 GPIO banks + 5 I2C v400 masters (i2c2/3/4/6/7)
++ * - Huawei EC Hub @ i2c7 0x38 (hardware RTC + fan0 RPM + NTC hwmon)
++ * - On-die Kirin 9000C Tsense thermal zones (cluster0/1/2, gpu, modem, npu, peri)
++ * - Hardware WDT V500 deadman + ramoops pstore @ 0x2fc40000
++ */
++
++/dts-v1/;
++
++#include <dt-bindings/gpio/gpio.h>
++#include <dt-bindings/thermal/thermal.h>
++#include "charlotte.dtsi"
++
++/ {
++	model = "HUAWEI QingYun W515x-B016 (Kirin 9000C)";
++	compatible = "huawei,qingyun-w515x", "hisilicon,charlotte";
++
++	aliases {
++		serial0 = &uart0;
++		i2c2 = &i2c2;
++		i2c3 = &i2c3;
++		i2c4 = &i2c4;
++		i2c6 = &i2c6;
++		i2c7 = &i2c7;
++	};
++
++	chosen {
++		bootargs = "console=tty0 loglevel=7";
++	};
++
++	memory@400000 {
++		device_type = "memory";
++		reg = <0x0 0x400000 0x0 0xbffa0000>;
++	};
++
++	cpus {
++		w515x_opp0: w515x-opp-table-0 {
++			compatible = "operating-points-v2";
++			opp-shared;
++
++			opp-418000000  { opp-hz = /bits/ 64 <418000000>;  opp-microwatt = <36000>; };
++			opp-490000000  { opp-hz = /bits/ 64 <490000000>;  opp-microwatt = <43000>; };
++			opp-550000000  { opp-hz = /bits/ 64 <550000000>;  opp-microwatt = <49000>; };
++			opp-668000000  { opp-hz = /bits/ 64 <668000000>;  opp-microwatt = <61000>; };
++			opp-758000000  { opp-hz = /bits/ 64 <758000000>;  opp-microwatt = <71000>; };
++			opp-864000000  { opp-hz = /bits/ 64 <864000000>;  opp-microwatt = <84000>; };
++			opp-1018000000 { opp-hz = /bits/ 64 <1018000000>; opp-microwatt = <108000>; };
++			opp-1148000000 { opp-hz = /bits/ 64 <1148000000>; opp-microwatt = <130000>; };
++			opp-1287000000 { opp-hz = /bits/ 64 <1287000000>; opp-microwatt = <152000>; };
++			opp-1430000000 { opp-hz = /bits/ 64 <1430000000>; opp-microwatt = <185000>; };
++			opp-1530000000 { opp-hz = /bits/ 64 <1530000000>; opp-microwatt = <212000>; };
++		};
++
++		w515x_opp1: w515x-opp-table-1 {
++			compatible = "operating-points-v2";
++			opp-shared;
++
++			opp-418000000  { opp-hz = /bits/ 64 <418000000>;  opp-microwatt = <127000>; };
++			opp-450000000  { opp-hz = /bits/ 64 <450000000>;  opp-microwatt = <137000>; };
++			opp-576000000  { opp-hz = /bits/ 64 <576000000>;  opp-microwatt = <176000>; };
++			opp-692000000  { opp-hz = /bits/ 64 <692000000>;  opp-microwatt = <212000>; };
++			opp-750000000  { opp-hz = /bits/ 64 <750000000>;  opp-microwatt = <230000>; };
++			opp-869000000  { opp-hz = /bits/ 64 <869000000>;  opp-microwatt = <267000>; };
++			opp-999000000  { opp-hz = /bits/ 64 <999000000>;  opp-microwatt = <307000>; };
++			opp-1104000000 { opp-hz = /bits/ 64 <1104000000>; opp-microwatt = <340000>; };
++			opp-1204000000 { opp-hz = /bits/ 64 <1204000000>; opp-microwatt = <373000>; };
++			opp-1325000000 { opp-hz = /bits/ 64 <1325000000>; opp-microwatt = <429000>; };
++			opp-1440000000 { opp-hz = /bits/ 64 <1440000000>; opp-microwatt = <489000>; };
++			opp-1570000000 { opp-hz = /bits/ 64 <1570000000>; opp-microwatt = <566000>; };
++			opp-1652000000 { opp-hz = /bits/ 64 <1652000000>; opp-microwatt = <639000>; };
++			opp-1748000000 { opp-hz = /bits/ 64 <1748000000>; opp-microwatt = <712000>; };
++			opp-1850000000 { opp-hz = /bits/ 64 <1850000000>; opp-microwatt = <795000>; };
++			opp-1930000000 { opp-hz = /bits/ 64 <1930000000>; opp-microwatt = <876000>; };
++			opp-2020000000 { opp-hz = /bits/ 64 <2020000000>; opp-microwatt = <956000>; };
++			opp-2150000000 { opp-hz = /bits/ 64 <2150000000>; opp-microwatt = <1144000>; };
++		};
++
++		w515x_opp2: w515x-opp-table-2 {
++			compatible = "operating-points-v2";
++			opp-shared;
++
++			opp-1239000000 { opp-hz = /bits/ 64 <1239000000>; opp-microwatt = <501000>; };
++			opp-1364000000 { opp-hz = /bits/ 64 <1364000000>; opp-microwatt = <574000>; };
++			opp-1479000000 { opp-hz = /bits/ 64 <1479000000>; opp-microwatt = <648000>; };
++			opp-1594000000 { opp-hz = /bits/ 64 <1594000000>; opp-microwatt = <737000>; };
++			opp-1696000000 { opp-hz = /bits/ 64 <1696000000>; opp-microwatt = <811000>; };
++			opp-1844000000 { opp-hz = /bits/ 64 <1844000000>; opp-microwatt = <930000>; };
++			opp-1992000000 { opp-hz = /bits/ 64 <1992000000>; opp-microwatt = <1094000>; };
++			opp-2120000000 { opp-hz = /bits/ 64 <2120000000>; opp-microwatt = <1238000>; };
++			opp-2237000000 { opp-hz = /bits/ 64 <2237000000>; opp-microwatt = <1405000>; };
++			opp-2350000000 { opp-hz = /bits/ 64 <2350000000>; opp-microwatt = <1602000>; };
++			opp-2487000000 { opp-hz = /bits/ 64 <2487000000>; opp-microwatt = <1906000>; };
++		};
++	};
++
++	crg_ctrl: clock-controller@ffb85000 {
++		compatible = "hisilicon,charlotte-crg";
++		reg = <0x0 0xffb85000 0x0 0x1000>;
++		#clock-cells = <1>;
++	};
++
++	ip_regulators: charlotte-ip-regulators {
++		compatible = "hisilicon,charlotte-ip-regulator";
++
++		reg_media1_subsys: media1-subsys {
++			regulator-name = "media1_subsys";
++			hisilicon,regulator-id = <0x00>;
++			regulator-boot-on;
++			regulator-always-on;
++		};
++
++		reg_media2_subsys: media2-subsys {
++			regulator-name = "media2_subsys";
++			hisilicon,regulator-id = <0x01>;
++		};
++
++		reg_vivobus: vivobus {
++			regulator-name = "vivobus";
++			hisilicon,regulator-id = <0x02>;
++			vin-supply = <&reg_media1_subsys>;
++			regulator-boot-on;
++			regulator-always-on;
++		};
++
++		reg_dsssubsys: dsssubsys {
++			regulator-name = "dsssubsys";
++			hisilicon,regulator-id = <0x04>;
++			vin-supply = <&reg_vivobus>;
++			regulator-boot-on;
++			regulator-always-on;
++		};
++
++		reg_asp: asp {
++			regulator-name = "asp";
++			hisilicon,regulator-id = <0x0c>;
++		};
++
++		reg_g3d: g3d {
++			regulator-name = "g3d";
++			hisilicon,regulator-id = <0x0d>;
++		};
++
++		reg_vivobus_autodiv: vivobus-autodiv {
++			regulator-name = "vivobus_autodiv";
++			hisilicon,regulator-id = <0x0e>;
++		};
++	};
++
++	tsens: charlotte-tsens {
++		compatible = "hisilicon,charlotte-tsens";
++		hisilicon,adc-start = <0x1a8>;
++		hisilicon,adc-end = <0x2cf>;
++		hisilicon,adc-delta = <5>;
++		#thermal-sensor-cells = <1>;
++	};
++
++	thermal-zones {
++		cluster0-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <2000>;
++			thermal-sensors = <&tsens 0>;
++
++			trips {
++				cluster0_alert: trip-alert {
++					temperature = <80000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				cluster0_crit: trip-crit {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cluster0_alert>;
++					cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		cluster1-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <2000>;
++			thermal-sensors = <&tsens 1>;
++
++			trips {
++				cluster1_alert: trip-alert {
++					temperature = <80000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				cluster1_crit: trip-crit {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cluster1_alert>;
++					cooling-device = <&cpu4 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		cluster2-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <2000>;
++			thermal-sensors = <&tsens 2>;
++
++			trips {
++				cluster2_alert: trip-alert {
++					temperature = <80000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				cluster2_crit: trip-crit {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&cluster2_alert>;
++					cooling-device = <&cpu10 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		gpu-thermal {
++			polling-delay-passive = <250>;
++			polling-delay = <2000>;
++			thermal-sensors = <&tsens 3>;
++
++			trips {
++				gpu_alert: trip-alert {
++					temperature = <80000>;
++					hysteresis = <2000>;
++					type = "passive";
++				};
++
++				gpu_crit: trip-crit {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++
++			cooling-maps {
++				map0 {
++					trip = <&gpu_alert>;
++					cooling-device = <&gpu_hvgr THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
++				};
++			};
++		};
++
++		modem-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&tsens 4>;
++
++			trips {
++				modem_crit: trip-crit {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		npu-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&tsens 5>;
++
++			trips {
++				npu_crit: trip-crit {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++
++		peri-thermal {
++			polling-delay-passive = <0>;
++			polling-delay = <2000>;
++			thermal-sensors = <&tsens 6>;
++
++			trips {
++				peri_crit: trip-crit {
++					temperature = <105000>;
++					hysteresis = <2000>;
++					type = "critical";
++				};
++			};
++		};
++	};
++
++	dpu: dpu@e8800000 {
++		compatible = "hisilicon,charlotte-dpu";
++		reg = <0x0 0xe8800000 0x0 0x100000>;
++		interrupts = <GIC_SPI 0x1e0 IRQ_TYPE_LEVEL_HIGH>;
++		media1-supply = <&reg_media1_subsys>;
++		vivobus-supply = <&reg_vivobus>;
++		dss-supply = <&reg_dsssubsys>;
++		hisilicon,edid-bridge = <&lt9611ux>;
++		status = "okay";
++	};
++
++	gpu_hvgr: hvgr@e9fc0000 {
++		compatible = "hisi,hvgr", "hisi,hvgr-tv200";
++		reg = <0x0 0xe9fc0000 0x0 0x40000>;
++		interrupts = <GIC_SPI 0x226 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 0x227 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 0x228 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 0x229 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 0x273 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 0x274 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-names = "FCP", "GPU", "JOB", "MMU", "CQ", "CC";
++		gpu-supply = <&reg_g3d>;
++		gpc-present-mask = <0x07>;
++		system-coherency = <0x1f>;
++		crg-reset = <0xffb85000 0x1000 0xd18 0x7800000 0xd1c 0x7800000>;
++		ctrl_reg = <0xe9f61000 0x1000>;
++		prot_enhance = <0x00>;
++		#cooling-cells = <2>;
++		status = "okay";
++	};
++
++	/* HiV500 GPIO banks (10 active banks on QingYun W515x) */
++	gpio0: gpio@ff802000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xff802000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x23a IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio1: gpio@ff806000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xff806000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x23b IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio2: gpio@ff812000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xff812000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x23e IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio3: gpio@ee267000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xee267000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x248 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio5: gpio@fb22a000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xfb22a000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x240 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio6: gpio@fb22e000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xfb22e000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x241 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio7: gpio@fb232000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xfb232000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x242 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio8: gpio@fb236000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xfb236000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x243 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio10: gpio@efb05000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xefb05000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x24a IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	gpio11: gpio@efb06000 {
++		compatible = "hisilicon,hiv500-gpio";
++		reg = <0x0 0xefb06000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x2a4 IRQ_TYPE_LEVEL_HIGH>;
++		gpio-controller;
++		#gpio-cells = <2>;
++		interrupt-controller;
++		#interrupt-cells = <2>;
++	};
++
++	/* HiSilicon I2C v400 masters (i2c2/3/4/6/7) */
++	i2c2: i2c@ff88b000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88b000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x164 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 0>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x78 0x7c 0x80 6>;
++		speed-mode = <0>;
++		hisilicon,pinmux = <0xff800008 0xff801008 2>,
++				   <0xff800010 0xff801010 2>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++	};
++
++	i2c3: i2c@ff88c000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88c000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x165 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 1>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x78 0x7c 0x80 7>;
++		speed-mode = <1>;
++		hold-time = <0x430043>;
++		hisilicon,pinmux = <0xfb2287ac 0xfb2297ac 1>,
++				   <0xfb2287b0 0xfb2297b0 1>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		hwcxext_codec: audio-codec@33 {
++			compatible = "huawei,hwcxext-codec-v1";
++			reg = <0x33>;
++			irq-gpios = <&gpio7 1 GPIO_ACTIVE_LOW>;
++			#sound-dai-cells = <0>;
++		};
++	};
++
++	i2c4: i2c@ff88d000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88d000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x166 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 2>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x78 0x7c 0x80 27>;
++		speed-mode = <0>;
++		hold-time = <0x430043>;
++		hisilicon,pinmux = <0xff800700 0xff801700 1>,
++				   <0xff800704 0xff801704 1>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		lt9611ux: hdmi-bridge@2b {
++			compatible = "lontium,lt9611ux";
++			reg = <0x2b>;
++		};
++	};
++
++	i2c6: i2c@ff88e000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88e000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x167 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 3>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x60 0x64 0x68 19>;
++		speed-mode = <1>;
++		hisilicon,pinmux = <0xff810010 0xff811010 1>,
++				   <0xff810014 0xff811014 1>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++	};
++
++	i2c7: i2c@ff88f000 {
++		compatible = "hisilicon,charlotte-i2c-v400";
++		reg = <0x0 0xff88f000 0x0 0x1000>;
++		interrupts = <GIC_SPI 0x168 IRQ_TYPE_LEVEL_HIGH>;
++		clocks = <&crg_ctrl 4>;
++		reset-reg-base = <0x0 0xffb85000 0x0 0x1000>;
++		reset-controller-reg = <0x60 0x64 0x68 14>;
++		speed-mode = <1>;
++		hold-time = <0x430043>;
++		hisilicon,pinmux = <0xfb228794 0xfb229794 4>,
++				   <0xfb228798 0xfb229798 4>;
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		echub: echub@38 {
++			compatible = "huawei,charlotte-echub";
++			reg = <0x38>;
++		};
++	};
++
++	watchdog0: watchdog@ff4e1000 {
++		compatible = "hisilicon,wdtv500";
++		reg = <0x0 0xff4e1000 0x0 0x1000>;
++		interrupts = <GIC_SPI 399 IRQ_TYPE_LEVEL_HIGH>;
++		status = "okay";
++	};
++
++	charlotte_asp: audio@fab4b000 {
++		compatible = "hisilicon,charlotte-asp";
++		reg = <0x0 0xfab4b000 0x0 0x1000>,
++		      <0x0 0xfab4e000 0x0 0x1000>,
++		      <0x0 0xfab52000 0x0 0x1000>,
++		      <0x0 0xfabda000 0x0 0x1000>,
++		      <0x0 0xfb21b000 0x0 0x1000>,
++		      <0x0 0xfb228000 0x0 0x1000>;
++		reg-names = "dmac", "cfg", "codec", "axi2tdm", "sctrl", "ao-ioc";
++		interrupts = <GIC_SPI 4 IRQ_TYPE_LEVEL_HIGH>;
++		asp-supply = <&reg_asp>;
++		#sound-dai-cells = <1>;
++		status = "okay";
++	};
++
++	sound: sound {
++		compatible = "hisilicon,charlotte-w515x-audio";
++		hisilicon,asp-cpu = <&charlotte_asp>;
++		hisilicon,audio-codec = <&hwcxext_codec>;
++		status = "okay";
++	};
++
++	reserved-memory {
++		pstore-mem@2fc40000 {
++			compatible = "ramoops";
++			record-size = <0x20000>;
++			console-size = <0x80000>;
++			ftrace-size = <0x0>;
++			pmsg-size = <0x20000>;
++			ecc-size = <0x0>;
++			dump-oops;
++		};
++	};
++};
++
++&cpu0  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; dynamic-power-coefficient = <65>; };
++&cpu1  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; dynamic-power-coefficient = <65>; };
++&cpu2  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; dynamic-power-coefficient = <65>; };
++&cpu3  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; dynamic-power-coefficient = <65>; };
++&cpu4  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu5  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu6  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu7  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu8  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu9  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu10 { operating-points-v2 = <&w515x_opp2>; #cooling-cells = <2>; dynamic-power-coefficient = <450>; };
++&cpu11 { operating-points-v2 = <&w515x_opp2>; #cooling-cells = <2>; dynamic-power-coefficient = <450>; };
++
++&ufs {
++	status = "okay";
++};
++
++/* Onboard ASMedia ASM1064 SATA AHCI controller on PCIe0 */
++&pcie0 {
++	/delete-property/ perst-gpio;
++	power-gpios = <&gpio1 2 GPIO_ACTIVE_HIGH>;
++	reset-gpios = <&gpio1 14 GPIO_ACTIVE_LOW>;
++	status = "okay";
++};
++
++/* External x1 PCIe1 slot disabled (target is onboard HDMI + Maleoon 910) */
++&pcie1 {
++	/delete-property/ perst-gpio;
++	status = "disabled";
++};
+diff --git a/arch/arm64/boot/dts/hisilicon/charlotte.dtsi b/arch/arm64/boot/dts/hisilicon/charlotte.dtsi
+new file mode 100644
+index 000000000..7cb5c8928
+--- /dev/null
++++ b/arch/arm64/boot/dts/hisilicon/charlotte.dtsi
+@@ -0,0 +1,546 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Minimal HiSilicon Kirin 9000C ("charlotte") SoC description.
++ *
++ * Derived from the live vendor device tree:
++ *   dtc -I fs -O dts -o hisi-charlotte-current.dts /proc/device-tree
++ *
++ * This is a bring-up skeleton, not a complete board description.
++ * The vendor UART, UFS, PMIC, DPU, GPU, and secure-world drivers are not
++ * present in mainline.  Only the architectural pieces needed for early
++ * boot are described here.
++ */
++
++#include <dt-bindings/interrupt-controller/arm-gic.h>
++#include <dt-bindings/interrupt-controller/irq.h>
++
++/ {
++	#address-cells = <2>;
++	#size-cells = <2>;
++	interrupt-parent = <&gic>;
++
++	psci {
++		compatible = "arm,psci";
++		method = "smc";
++		cpu_suspend = <0xc4000001>;
++		cpu_off = <0x84000002>;
++		cpu_on = <0xc4000003>;
++		system_reset = <0x84000009>;
++		system_off = <0x84000008>;
++	};
++
++	cpus {
++		#address-cells = <1>;
++		#size-cells = <0>;
++
++		cpu-map {
++			cluster0 {
++				core0 { cpu = <&cpu0>; };
++				core1 { cpu = <&cpu1>; };
++				core2 { cpu = <&cpu2>; };
++				core3 { cpu = <&cpu3>; };
++			};
++
++			cluster1 {
++				core0 {
++					thread0 { cpu = <&cpu4>; };
++					thread1 { cpu = <&cpu5>; };
++				};
++				core1 {
++					thread0 { cpu = <&cpu6>; };
++					thread1 { cpu = <&cpu7>; };
++				};
++				core2 {
++					thread0 { cpu = <&cpu8>; };
++					thread1 { cpu = <&cpu9>; };
++				};
++			};
++
++			cluster2 {
++				core0 {
++					thread0 { cpu = <&cpu10>; };
++					thread1 { cpu = <&cpu11>; };
++				};
++			};
++		};
++
++		cpu0: cpu@0 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a55";
++			reg = <0x0>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <130>;
++			operating-points-v2 = <&opp_table0>;
++			freq-vote-channel = "little-freq", "vote-src-1";
++		};
++
++		cpu1: cpu@100 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a55";
++			reg = <0x100>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <130>;
++			operating-points-v2 = <&opp_table0>;
++			freq-vote-channel = "little-freq", "vote-src-1";
++		};
++
++		cpu2: cpu@200 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a55";
++			reg = <0x200>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <130>;
++			operating-points-v2 = <&opp_table0>;
++			freq-vote-channel = "little-freq", "vote-src-1";
++		};
++
++		cpu3: cpu@300 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a55";
++			reg = <0x300>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <130>;
++			operating-points-v2 = <&opp_table0>;
++			freq-vote-channel = "little-freq", "vote-src-1";
++		};
++
++		cpu4: cpu@400 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a76";
++			reg = <0x400>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <373>;
++			operating-points-v2 = <&opp_table1>;
++			freq-vote-channel = "middle-freq", "vote-src-1";
++		};
++
++		cpu5: cpu@401 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a76";
++			reg = <0x401>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <373>;
++			operating-points-v2 = <&opp_table1>;
++			freq-vote-channel = "middle-freq", "vote-src-1";
++		};
++
++		cpu6: cpu@500 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a76";
++			reg = <0x500>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <373>;
++			operating-points-v2 = <&opp_table1>;
++			freq-vote-channel = "middle-freq", "vote-src-1";
++		};
++
++		cpu7: cpu@501 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a76";
++			reg = <0x501>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <373>;
++			operating-points-v2 = <&opp_table1>;
++			freq-vote-channel = "middle-freq", "vote-src-1";
++		};
++
++		cpu8: cpu@600 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a76";
++			reg = <0x600>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <373>;
++			operating-points-v2 = <&opp_table1>;
++			freq-vote-channel = "middle-freq", "vote-src-1";
++		};
++
++		cpu9: cpu@601 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a76";
++			reg = <0x601>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <373>;
++			operating-points-v2 = <&opp_table1>;
++			freq-vote-channel = "middle-freq", "vote-src-1";
++		};
++
++		cpu10: cpu@700 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a53";
++			reg = <0x700>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <484>;
++			operating-points-v2 = <&opp_table2>;
++			freq-vote-channel = "big-freq", "vote-src-1";
++		};
++
++		cpu11: cpu@701 {
++			device_type = "cpu";
++			compatible = "arm,cortex-a53";
++			reg = <0x701>;
++			enable-method = "psci";
++			capacity-dmips-mhz = <484>;
++			operating-points-v2 = <&opp_table2>;
++			freq-vote-channel = "big-freq", "vote-src-1";
++		};
++
++		opp_table0: opp-table-0 {
++			compatible = "operating-points-v2";
++			opp-shared;
++
++			opp-335000000 { opp-hz = /bits/ 64 <335000000>; };
++			opp-418000000 { opp-hz = /bits/ 64 <418000000>; };
++			opp-482000000 { opp-hz = /bits/ 64 <482000000>; };
++			opp-550000000 { opp-hz = /bits/ 64 <550000000>; };
++			opp-668000000 { opp-hz = /bits/ 64 <668000000>; };
++			opp-770000000 { opp-hz = /bits/ 64 <770000000>; };
++			opp-864000000 { opp-hz = /bits/ 64 <864000000>; };
++			opp-1018000000 { opp-hz = /bits/ 64 <1018000000>; };
++			opp-1149000000 { opp-hz = /bits/ 64 <1149000000>; };
++			opp-1239000000 { opp-hz = /bits/ 64 <1239000000>; };
++			opp-1330000000 { opp-hz = /bits/ 64 <1330000000>; };
++			opp-1400000000 { opp-hz = /bits/ 64 <1400000000>; };
++			opp-1550000000 { opp-hz = /bits/ 64 <1550000000>; };
++		};
++
++		opp_table1: opp-table-1 {
++			compatible = "operating-points-v2";
++			opp-shared;
++
++			opp-335000000 { opp-hz = /bits/ 64 <335000000>; };
++			opp-418000000 { opp-hz = /bits/ 64 <418000000>; };
++			opp-470000000 { opp-hz = /bits/ 64 <470000000>; };
++			opp-576000000 { opp-hz = /bits/ 64 <576000000>; };
++			opp-682000000 { opp-hz = /bits/ 64 <682000000>; };
++			opp-778000000 { opp-hz = /bits/ 64 <778000000>; };
++			opp-869000000 { opp-hz = /bits/ 64 <869000000>; };
++			opp-999000000 { opp-hz = /bits/ 64 <999000000>; };
++			opp-1114000000 { opp-hz = /bits/ 64 <1114000000>; };
++			opp-1247000000 { opp-hz = /bits/ 64 <1247000000>; };
++			opp-1346000000 { opp-hz = /bits/ 64 <1346000000>; };
++			opp-1431000000 { opp-hz = /bits/ 64 <1431000000>; };
++			opp-1620000000 { opp-hz = /bits/ 64 <1620000000>; };
++			opp-1757000000 { opp-hz = /bits/ 64 <1757000000>; };
++			opp-1880000000 { opp-hz = /bits/ 64 <1880000000>; };
++			opp-1959000000 { opp-hz = /bits/ 64 <1959000000>; };
++			opp-2050000000 { opp-hz = /bits/ 64 <2050000000>; };
++			opp-2180000000 { opp-hz = /bits/ 64 <2180000000>; };
++		};
++
++		opp_table2: opp-table-2 {
++			compatible = "operating-points-v2";
++			opp-shared;
++
++			opp-1120000000 { opp-hz = /bits/ 64 <1120000000>; };
++			opp-1247000000 { opp-hz = /bits/ 64 <1247000000>; };
++			opp-1364000000 { opp-hz = /bits/ 64 <1364000000>; };
++			opp-1480000000 { opp-hz = /bits/ 64 <1480000000>; };
++			opp-1613000000 { opp-hz = /bits/ 64 <1613000000>; };
++			opp-1728000000 { opp-hz = /bits/ 64 <1728000000>; };
++			opp-1850000000 { opp-hz = /bits/ 64 <1850000000>; };
++			opp-1959000000 { opp-hz = /bits/ 64 <1959000000>; };
++			opp-2060000000 { opp-hz = /bits/ 64 <2060000000>; };
++			opp-2189000000 { opp-hz = /bits/ 64 <2189000000>; };
++			opp-2300000000 { opp-hz = /bits/ 64 <2300000000>; };
++		};
++	};
++
++	hw_vote: hw-vote@ff340000 {
++		compatible = "freq-hw-vote";
++		reg = <0x0 0xff340000 0x0 0x1000>;
++
++		little-freq {
++			result_reg = <0xee0 0xfffff 0xfffff>;
++			ratio = <1>;
++
++			vote-src-1 {
++				vote_reg = <0xe08 0x7fff 0x8000>;
++			};
++		};
++
++		middle-freq {
++			result_reg = <0xee8 0xfffff 0xfffff>;
++			ratio = <1>;
++
++			vote-src-1 {
++				vote_reg = <0xe18 0x7fff 0x8000>;
++			};
++		};
++
++		big-freq {
++			result_reg = <0xef0 0xfffff 0xfffff>;
++			ratio = <1>;
++
++			vote-src-1 {
++				vote_reg = <0xe30 0x7fff 0x8000>;
++			};
++		};
++	};
++
++	gic: interrupt-controller@ff000000 {
++		compatible = "arm,gic-v3";
++		reg = <0x0 0xff000000 0x0 0x10000>,
++		      <0x0 0xff040000 0x0 0x180000>;
++		interrupts = <GIC_PPI 9 IRQ_TYPE_LEVEL_HIGH>;
++		interrupt-controller;
++		#interrupt-cells = <3>;
++		redistributor-stride = <0x0 0x20000>;
++	};
++
++	timer {
++		compatible = "arm,armv8-timer";
++		interrupts = <GIC_PPI 13 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_PPI 14 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_PPI 11 IRQ_TYPE_LEVEL_LOW>,
++			     <GIC_PPI 10 IRQ_TYPE_LEVEL_LOW>;
++		clock-frequency = <1920000>;
++	};
++
++	/*
++	 * UART V500.  The vendor driver is not in mainline.  The node is kept
++	 * here so a ported earlycon driver can match it and so the board DTS
++	 * can point chosen/stdout-path at the real console UART.
++	 */
++	uart0: serial@ff894000 {
++		compatible = "hisilicon,uart";
++		reg = <0x0 0xff894000 0x0 0x1000>;
++		interrupts = <GIC_SPI 395 IRQ_TYPE_LEVEL_HIGH>;
++		status = "okay";
++	};
++
++	uart4: serial@ff881000 {
++		compatible = "hisilicon,uart";
++		reg = <0x0 0xff881000 0x0 0x1000>;
++		interrupts = <GIC_SPI 396 IRQ_TYPE_LEVEL_HIGH>;
++		status = "disabled";
++	};
++
++	uart5: serial@ff885000 {
++		compatible = "hisilicon,uart";
++		reg = <0x0 0xff885000 0x0 0x1000>;
++		interrupts = <GIC_SPI 397 IRQ_TYPE_LEVEL_HIGH>;
++		status = "disabled";
++	};
++
++	uart6: serial@ffb82000 {
++		compatible = "hisilicon,uart";
++		reg = <0x0 0xffb82000 0x0 0x1000>;
++		interrupts = <GIC_SPI 398 IRQ_TYPE_LEVEL_HIGH>;
++		status = "disabled";
++	};
++
++	/*
++	 * Huawei UFS host controller ("hufs"), not the older
++	 * hisilicon,hi3660-ufs/hi3670-ufs block handled by mainline
++	 * drivers/ufs/host/ufs-hisi.c.
++	 *
++	 * Keep disabled until the vendor hufs_hcd/hufs_plat/hufs_mphy
++	 * stack is ported.  The mainline ufs-hisi driver must not bind
++	 * to this compatible.
++	 */
++	ufs: ufs@fa500000 {
++		compatible = "hisilicon,hufs";
++		reg = <0x0 0xfa500000 0x0 0x80000>,
++		      <0x0 0xfa3fd000 0x0 0x1000>,
++		      <0x0 0xfa400000 0x0 0x100000>,
++		      <0x0 0xfa58a000 0x0 0x1000>,
++		      <0x0 0xfb8c3000 0x0 0x1000>;
++		interrupts = <GIC_SPI 134 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 120 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 121 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 122 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 123 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 124 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 125 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 126 IRQ_TYPE_LEVEL_HIGH>,
++			     <GIC_SPI 127 IRQ_TYPE_LEVEL_HIGH>;
++		status = "disabled";
++	};
++
++	/*
++	 * USB2 host path for bring-up/CLI input.  The vendor glue driver
++	 * "hisilicon,dwc3-usb" is handled by the mainline dwc3-of-simple
++	 * glue, which only enables optional clocks/resets and populates the
++	 * snps,dwc3 child.
++	 *
++	 * No PHY node is attached yet.  USB2 PHY/VBUS are expected to be
++	 * left configured by UEFI; if that is not true, the vendor
++	 * usb2-phy-t5/combophy port is the next step.
++	 */
++	usb: usb@efc00000 {
++		compatible = "hisilicon,dwc3-usb";
++		#address-cells = <1>;
++		#size-cells = <1>;
++		ranges;
++		status = "okay";
++
++		dwc3: dwc3@efc00000 {
++			compatible = "snps,dwc3";
++			reg = <0xefc00000 0x100000>;
++			interrupts = <GIC_SPI 140 IRQ_TYPE_LEVEL_HIGH>;
++			dr_mode = "host";
++			maximum-speed = "high-speed";
++			phy_type = "utmi";
++			snps,hsphy_interface = "utmi";
++			snps,dis_u2_susphy_quirk;
++			snps,dis_u3_susphy_quirk;
++			wakeup-source;
++			status = "okay";
++		};
++	};
++
++	/*
++	 * PCIe0: onboard ASMedia ASM1064 SATA controller (x1, Gen3).
++	 * PCIe1: external x1 slot (currently empty).
++	 * Both root complexes are Huawei kport blocks around a DW core.
++	 */
++	pcie0: pcie@f8000000 {
++		compatible = "hisilicon,charlotte-pcie";
++		device_type = "pci";
++		reg = <0x0 0xf8000000 0x0 0x400000>,
++		      <0x0 0xee0a3000 0x0 0x1000>,
++		      <0x0 0xee0a0000 0x0 0x3000>,
++		      <0x0 0xf8400000 0x0 0x2000>,
++		      <0x0 0xee262000 0x0 0x1000>,
++		      <0x0 0xee263000 0x0 0x1000>,
++		      <0x0 0xfb21b000 0x0 0x1000>,
++		      <0x0 0xffb81000 0x0 0x1000>,
++		      <0x0 0xff806000 0x0 0x1000>;
++		reg-names = "dbi", "apb", "phy", "config",
++			    "crg", "pll", "sctrl", "pmctrl", "gpio";
++		perst-gpio = <14>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0 0 0 7>;
++		interrupt-map = <0 0 0 1 &gic GIC_SPI 93 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 2 &gic GIC_SPI 94 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 3 &gic GIC_SPI 95 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 4 &gic GIC_SPI 96 IRQ_TYPE_LEVEL_HIGH>;
++		bus-range = <0 0xff>;
++		ranges = <0x02000000 0x0 0xf8500000 0x0 0xf8500000 0x0 0x01d00000>;
++		num-lanes = <1>;
++		max-link-speed = <3>;
++		rc-id = <0>;
++		status = "disabled";
++	};
++
++
++	/* PCIe1: external x1 slot (ASM1064 sits on PCIe0). */
++	pcie1: pcie@edc00000 {
++		compatible = "hisilicon,charlotte-pcie";
++		device_type = "pci";
++		reg = <0x0 0xedc00000 0x0 0x400000>,
++		      <0x0 0xee1a3000 0x0 0x1000>,
++		      <0x0 0xee1a0000 0x0 0x3000>,
++		      <0x0 0xea000000 0x0 0x2000>,
++		      <0x0 0xee262000 0x0 0x1000>,
++		      <0x0 0xee263000 0x0 0x1000>,
++		      <0x0 0xfb21b000 0x0 0x1000>,
++		      <0x0 0xffb81000 0x0 0x1000>,
++		      <0x0 0xee267000 0x0 0x1000>;
++		reg-names = "dbi", "apb", "phy", "config",
++			    "crg", "pll", "sctrl", "pmctrl", "gpio";
++		perst-gpio = <9>;
++		#address-cells = <3>;
++		#size-cells = <2>;
++		#interrupt-cells = <1>;
++		interrupt-map-mask = <0 0 0 7>;
++		interrupt-map = <0 0 0 1 &gic GIC_SPI 104 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 2 &gic GIC_SPI 105 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 3 &gic GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH>,
++				<0 0 0 4 &gic GIC_SPI 107 IRQ_TYPE_LEVEL_HIGH>;
++		bus-range = <0 0xff>;
++		ranges = <0x02000000 0x0 0xea100000 0x0 0xea100000 0x0 0x00100000>,
++			 <0x42000000 0x0 0x90000000 0x0 0xea200000 0x0 0x03800000>,
++			 <0x43000000 0x10 0x00000000 0x10 0x00000000 0x0 0x10000000>;
++		/*
++		 * Inbound windows for device DMA.  Each range has to stay
++		 * inside one 4 GiB block; the DWC host programs one inbound
++		 * iATU region per range, which is what lets the GPU read
++		 * rings and GART tables out of system memory.
++		 */
++		num-lanes = <1>;
++		max-link-speed = <3>;
++		rc-id = <1>;
++		/* DBI of this RC is not accessible yet on a cold boot;
++		 * keep it disabled until a card is present and its power
++		 * sequencing can be debugged against the vendor driver.
++		 */
++		status = "okay";
++	};
++	reserved-memory {
++		#address-cells = <2>;
++		#size-cells = <2>;
++		ranges;
++
++		hifi-base@2da00000 {
++			reg = <0x0 0x2da00000 0x0 0xf80000>;
++			no-map;
++		};
++
++		sensorhub-share-mem@10640000 {
++			reg = <0x0 0x10640000 0x0 0x80000>;
++			no-map;
++		};
++
++		hhee@113c0000 {
++			reg = <0x0 0x113c0000 0x0 0x800000>;
++			no-map;
++		};
++
++		npu-sec@2e980000 {
++			reg = <0x0 0x2e980000 0x0 0x700000>;
++			no-map;
++		};
++
++		bbox-mem@2f600000 {
++			reg = <0x0 0x2f600000 0x0 0x620000>;
++			no-map;
++		};
++
++		bl31@13e00000 {
++			reg = <0x0 0x13e00000 0x0 0x200000>;
++			no-map;
++		};
++
++		s4-bl31-ex@18300000 {
++			reg = <0x0 0x18300000 0x0 0x80000>;
++			no-map;
++		};
++
++		lpmcu@12840000 {
++			reg = <0x0 0x12840000 0x0 0xc0000>;
++			no-map;
++		};
++
++		bl31-ns@2fc20000 {
++			reg = <0x0 0x2fc20000 0x0 0x20000>;
++			no-map;
++		};
++
++		secos-ex@2bd80000 {
++			reg = <0x0 0x2bd80000 0x0 0x480000>;
++			no-map;
++		};
++
++		sensorhub-s@12900000 {
++			reg = <0x0 0x12900000 0x0 0xd00000>;
++			no-map;
++		};
++
++		s4-ns-mem@30740000 {
++			reg = <0x0 0x30740000 0x0 0x180000>;
++			no-map;
++		};
++
++		lpmx-core@127c0000 {
++			reg = <0x0 0x127c0000 0x0 0x80000>;
++			no-map;
++		};
++
++		pstore-mem@2fc40000 {
++			reg = <0x0 0x2fc40000 0x0 0x100000>;
++		};
++	};
++};
+-- 
+2.56.1
+

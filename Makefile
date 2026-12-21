@@ -29,7 +29,7 @@ help:
 	@echo "Targets:"
 	@echo "  make check-deps                  Check host build toolchain"
 	@echo "  make fetch        [TRACK=6.18]   Download upstream kernel tarball"
-	@echo "  make prepare      [TRACK=6.18]   Unpack source, apply patches/$(TRACK)/, sync drivers/dts"
+	@echo "  make prepare      [TRACK=6.18]   Unpack source and apply patches/$(TRACK)/"
 	@echo "  make build        [TRACK=6.18]   Merge configs and build Image, charlotte-w515x.dtb, modules"
 	@echo "  make clean        [TRACK=6.18]   Remove build object & output dirs for TRACK"
 	@echo ""

@@ -10,24 +10,22 @@
 
 | 子系统 | 状态 | 说明 |
 | :--- | :--- | :--- |
-| CPU / 调频 / KVM | 可用 | 12 核三丛集（418–1530 / 418–2150 / 1239–2487 MHz），`hw_vote` 调频，`schedutil` / `sched_ext` |
-| 板载显示（DPU v700 + HDMI） | 可用 | 原生 Atomic DRM/KMS（`hisi-dpu`），DACC cmdlist 零拷贝 60Hz VSYNC 翻页，通过设备树读取 LT9611UX 真实 EDID |
-| GPU（Maleoon 910） | 可用 | 配合 [kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) 与 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)，支持 GLES 3.2 / Vulkan 1.2 / 279–750 MHz 调频 |
-| UFS 闪存 | 可用 | 三星 HUF-S 每核队列 + HS-G4，支持 Btrfs / ext4 |
+| CPU / 调频 / KVM | 可用 | 12 核三丛集（418–1530 / 418–2150 / 1239–2487 MHz），`hw_vote` 调频 + Energy Model，`schedutil` / `sched_ext` |
+| 板载显示（DPU v700 + HDMI） | 可用 | 原生 Atomic DRM/KMS（`hisi-dpu`），DACC cmdlist 零拷贝 60Hz VSYNC 翻页，离屏 GEM 走 `drm_gem_shmem`（省下 CMA），独立 `charlotte-lt9611ux` `drm_bridge` 读取真实 EDID 与 HPD |
+| GPU（Maleoon 910） | 可用 | 配合 [kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) 与 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)，支持 GLES 3.2 / Vulkan 1.2 / 279–750 MHz 调频与 OF thermal 温控 |
+| UFS 闪存 | 可用 | 三星 HUF-S 每核队列 + HS-G4，支持 Btrfs / ext4 与 S4 恢复 |
 | PCIe0 板载 SATA（ASM1064） | 可用 | 支持 3.5" SATA 硬盘与光驱，采用原厂 `kphy v1` PHY 初始化表，开机与 S4 恢复直接锁定 Gen3 x1 |
 | USB 3.0 与有线网卡 | 可用 | DWC3 / xHCI + RTL8153 千兆网卡，含 `ExitBootServices` 后 xHCI DMA 停机加固 |
-| 平台总线与监控 | 可用 | FF-A 电源域（SP `0x8004`）、CRGPERI 时钟、HiV500 GPIO、I2C v400、EC Hub（RTC/风扇/NTC）、片上 Tsense 温度 |
+| 平台总线与监控 | 可用 | FF-A 电源域（SP `0x8004`）、CRGPERI 时钟、HiV500 GPIO、I2C v400、EC Hub（RTC/可选 hwmon）、片上 7 路 Tsense 温控闭环、标准 `/dev/watchdog0` |
 | 板载声卡（ASP + CX11880） | 已注册 | 标准双声卡布局（`charlotte-analog` + `charlotte-hdmi`）与上游 ALSA 控件/Jack 命名，原生对接 PipeWire/PulseAudio，无需 `kirin9000c-linux-audio`（尚未接音箱实测出声，DMAC 数据通路待后续带音频设备联调） |
-| 网络与桌面特性 | 可用 | `300 Hz`、`PREEMPT_DYNAMIC`、MGLRU、ZSWAP（zstd）、BTF + `sched_ext`、PPP/PPPoE、WireGuard、NTFS3、Landlock、默认 768 MiB CMA |
+| 网络与桌面特性 | 可用 | `300 Hz`、`PREEMPT_DYNAMIC`、MGLRU、ZSWAP（zstd）、BTF + `sched_ext`、PPP/PPPoE、WireGuard、NTFS3、Landlock、默认 256 MiB CMA |
 | 睡眠与休眠（`s2idle` / S4） | 可用 | 睡眠支持 LT9611UX 自动灭屏与 USB 键鼠唤醒；S4 休眠到磁盘冷启恢复 UFS、GPU、HDMI、音频与 PCIe0 SATA 全链路正常 |
 
 ## 仓库结构
 
 ```text
 configs/       按阶段拆分的 Kconfig 片段（00-base ~ 40-arch-desktop）
-drivers/       新增或移植的 charlotte 平台驱动源码（同步到补丁集）
-dts/hisilicon/ charlotte.dtsi 与 charlotte-w515x.dts 设备树
-patches/6.18/  基于上游 v6.18.68 的有序补丁（0001–0058，详见 SERIES.md）
+patches/6.18/  基于上游 v6.18.68 的按子系统归并补丁栈（0001–0016，详见 SERIES.md）
 scripts/       依赖检查、源码下载、打补丁与 out-of-tree 编译脚本
 docs/          硬件测绘记录、Maleoon 910 ABI 笔记与适配日志
 ```
@@ -66,7 +64,7 @@ RECONFIG=1 make build TRACK=6.18
 
 ## 移植到其他麒麟 9000C 设备
 
-内核镜像（`6.18.68-kirin9000c-lts`）与大部分驱动按 SoC 通用化编写，板级差异（PCIe 槽位与供电 GPIO、声卡 Codec、显示桥接 `hisilicon,edid-bridge` 等）均通过设备树描述。适配其他麒麟 9000C 设备（台式机、笔记本、开发板等）时，可参考 `dts/hisilicon/charlotte-w515x.dts` 新增对应的 `.dts` 并按需补充板级外设驱动。
+内核镜像（`6.18.68-kirin9000c-lts`）与大部分驱动按 SoC 通用化编写，板级差异（PCIe 槽位与供电 GPIO、声卡 Codec、显示桥接 `hisilicon,edid-bridge` 等）均通过设备树描述。适配其他麒麟 9000C 设备（台式机、笔记本、开发板等）时，可参考补丁 `0016` 中的 `arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts` 新增对应的 `.dts` 并按需补充板级外设驱动。
 
 ## 致谢
 

@@ -1,0 +1,1482 @@
+From 88fae7b62c4314ade0a847a4786885ebcaa6247a Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 12:17:44 +0800
+Subject: [PATCH] PCI: dwc: add Kirin 9000C charlotte PCIe RC driver with S4
+ power-cycle
+
+---
+ drivers/pci/controller/dwc/Kconfig            |   11 +
+ drivers/pci/controller/dwc/Makefile           |    1 +
+ drivers/pci/controller/dwc/pcie-charlotte.c   | 1278 +++++++++++++++++
+ .../pci/controller/dwc/pcie-designware-host.c |   54 +
+ drivers/pci/controller/dwc/pcie-designware.c  |   54 +
+ drivers/pci/controller/dwc/pcie-designware.h  |    2 +
+ 6 files changed, 1400 insertions(+)
+ create mode 100644 drivers/pci/controller/dwc/pcie-charlotte.c
+
+diff --git a/drivers/pci/controller/dwc/Kconfig b/drivers/pci/controller/dwc/Kconfig
+index 349d46573..5bf2aa51c 100644
+--- a/drivers/pci/controller/dwc/Kconfig
++++ b/drivers/pci/controller/dwc/Kconfig
+@@ -518,4 +518,15 @@ config PCIE_VISCONTI_HOST
+ 	  Say Y here if you want PCIe controller support on Toshiba Visconti SoC.
+ 	  This driver supports TMPV7708 SoC.
+ 
++
++config PCIE_CHARLOTTE
++	bool "HiSilicon Kirin 9000C PCIe host controller"
++	depends on PCI && PCI_MSI
++	depends on OF
++	select PCIE_DW_HOST
++	select CHARLOTTE_FFA
++	help
++	  Say Y here to enable the DesignWare based PCIe host controller
++	  found on the HiSilicon Kirin 9000C (charlotte) SoC.
++
+ endmenu
+diff --git a/drivers/pci/controller/dwc/Makefile b/drivers/pci/controller/dwc/Makefile
+index 7ae28f3b0..2c7196cd0 100644
+--- a/drivers/pci/controller/dwc/Makefile
++++ b/drivers/pci/controller/dwc/Makefile
+@@ -54,3 +54,4 @@ obj-$(CONFIG_ARM64) += pcie-hisi.o
+ obj-$(CONFIG_ARM64) += pcie-tegra194-acpi.o
+ endif
+ endif
++obj-$(CONFIG_PCIE_CHARLOTTE) += pcie-charlotte.o
+diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
+new file mode 100644
+index 000000000..a6a90378c
+--- /dev/null
++++ b/drivers/pci/controller/dwc/pcie-charlotte.c
+@@ -0,0 +1,1278 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * PCIe host controller glue for HiSilicon Kirin 9000C ("charlotte").
++ *
++ * The SoC has two DesignWare-based PCIe root complexes hidden behind a
++ * Huawei "kport" wrapper (APB control block + xw/kphy PHY + CRG gates).
++ * Mainline has no driver for this block, so this file reproduces the
++ * power-on/PHY-up sequence of the vendor pcie-kport/pcie-jun stack and
++ * then hands the controller to the generic DesignWare host core.
++ *
++ * Register offsets and sequences are taken from the vendor source
++ * (platform_source/basicplatform/drivers/pci/host/pcie-jun.c and
++ * pcie-kport-common.c) and the clock tables in
++ * platform_source/basicplatform/drivers/clk/extreme/platform/clk-char-cs.c.
++ */
++
++#include <linux/arm-smccc.h>
++#include <linux/delay.h>
++#include <linux/firmware/charlotte-ffa.h>
++#include <linux/gpio/consumer.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/module.h>
++#include <linux/of.h>
++#include <linux/of_address.h>
++#include <linux/pci.h>
++#include <linux/platform_device.h>
++#include <linux/printk.h>
++#include <linux/workqueue.h>
++
++#include "pcie-designware.h"
++
++/* APB wrapper registers */
++#define APB_CTRL0		0x000
++#define APB_CTRL1		0x004
++#define APB_CTRL7		0x01c
++#define APB_CTRL12		0x030
++#define APB_CTRL20		0x050
++#define APB_CTRL21		0x054
++#define APB_CTRL22		0x058
++#define APB_CTRL23		0x05c
++#define APB_CTRL25		0x064
++#define APB_CTRL30		0x078
++#define APB_STATE4		0x410
++
++#define PCIE_LTSSM_ENABLE_BIT	BIT(11)
++
++#define PCIE_TYPE_MASK		0xfu
++#define PCIE_TYPE_SHIFT		28
++#define PCIE_TYPE_RC		4
++
++#define PERST_IN_N_CTRL_BIT2	BIT(2)
++#define PERST_IN_N_CTRL_BIT3	BIT(3)
++#define PERST_OE_EN		BIT(1)
++#define PERST_OUT_N		BIT(0)
++
++#define CTRL7_AUX_PWR_DET	BIT(10)
++#define CTRL22_CLKREQ_OUT	BIT(0)
++#define CTRL25_TIMEOUT_MASK	(0x3f << 1)
++#define CTRL25_TIMEOUT_VAL	(0x36 << 1)
++#define CTRL1_ELBI_DBI_EN	BIT(21)
++#define CTRL30_DBI_EP_SPLT	BIT(0)
++#define CTRL20_TP_MEM_TRA	BIT(27)
++#define CTRL23_SP_MEM_TRA	BIT(16)
++
++/* APB PHY registers (apb_phy window = phy_base + 0x2000) */
++#define APB_PHY_OFFSET		0x2000
++#define PHY_CTRL0		0x000
++#define PHY_CTRL1		0x004
++#define PHY_CTRL39		0x09c
++#define PHY_STATE0		0x400
++#define PHY_PCS_POWER_STATUS	0x1400
++
++#define PHY_REF_USE_CIO_PAD	BIT(14)
++#define PHY_POR_N_RESET		BIT(1)
++#define PHY_RESET		BIT(17)
++#define PHY_PIPE_LINE0_RESET	BIT(19)
++#define PHY_RX_TERMINATION	BIT(10)
++#define PHY_PIPE_CLK_STABLE	BIT(19)
++#define PHY_POWERON_STATUS	BIT(7)
++
++/* HSDT CRG (0xee262000) */
++#define CRG_PEREN1		0x010
++#define CRG_PERDIS0		0x004
++#define CRG_PERDIS1		0x014
++#define CRG_PERRSTEN0		0x060
++#define CRG_PERRSTDIS0		0x064
++#define CRG_PCIECTRL0		0x300
++#define CRG_PCIECTRL1		0x304
++
++/* HSDT CRG clock gates for PCIe0 (bank 1) and PCIe1 (bank 0) */
++#define CLK_PCIE0_PHY		BIT(3)
++#define CLK_PCIE0_SYS		BIT(4)
++#define CLK_PCIE0_ACLK		BIT(5)
++#define CLK_PCIE0_PHYREF	BIT(6)
++#define CLK_PCIE0_TCU		BIT(10)
++#define CLK_PCIE0_TBU		BIT(11)
++#define CLK_PCIE0_HP		BIT(1)
++#define CLK_PCIE0_DEBOUNCE	BIT(2)
++
++#define CLK_PCIE1_PHY		BIT(8)
++#define CLK_PCIE1_SYS		BIT(9)
++#define CLK_PCIE1_ACLK		BIT(10)
++#define CLK_PCIE1_PHYREF	BIT(4)
++#define CLK_PCIE1_TCU		BIT(10)	/* shared TCU gate lives in bank 1 */
++#define CLK_PCIE1_TBU		BIT(13)
++#define CLK_PCIE1_HP		BIT(6)
++#define CLK_PCIE1_DEBOUNCE	BIT(7)
++
++#define RST_PCIE0_POR_N		BIT(7)
++#define RST_PCIE0_ASYNCBRG	BIT(4)
++#define RST_PCIE0_TCU		BIT(3)
++#define RST_PCIE0_TBU		BIT(5)
++#define RST_PCIE1_POR_N		BIT(21)
++#define RST_PCIE1_ASYNCBRG	BIT(1)
++#define RST_PCIE1_TCU		BIT(3)
++#define RST_PCIE1_TBU		BIT(25)
++
++/* HSDT FNPLL (0xee263000) */
++#define PLL_CTRL0		0x190
++#define PLL_FCW		0x194
++#define PLL_STATE		0x204
++#define PLL_EN			BIT(0)
++#define PLL_LOCK		BIT(4)
++#define PLL_FCW_100M		0x2ee00000
++
++/* SCTRL (0xfb21b000): PCIe aux gate */
++#define SCTRL_PCIE_ISO_EN	0x000
++#define SCTRL_PCIE_ISO_DIS	0x004
++#define SCTRL_PCIE0_ISO		BIT(3)
++#define SCTRL_PCIE1_ISO		BIT(4)
++#define SCTRL_PCIE_AUX		0x170
++#define SCTRL_PCIE0_AUX_EN	BIT(19)
++#define SCTRL_PCIE1_AUX_EN	BIT(20)
++
++/* ATF SMC IDs (vendor bl31_smc.h, group 0x27) */
++#define FID_PCIE_SET_TBU_BYPASS	0xc3002700
++#define FID_PCIE_GET_VREF_SEL	0xc3002703
++#define FID_PCIE_SET_MEM_UNSEC	0xc3002702
++
++/* PMCTRL (0xffb81000): NoC power idle */
++#define PMC_NOC_IDLEREQ		0x380
++#define PMC_NOC_IDLE		0x384
++#define NOC_PCIE0_POWER		BIT(9)
++#define NOC_PCIE0_POWER_MASK	BIT(25)
++#define NOC_PCIE1_POWER		BIT(10)
++#define NOC_PCIE1_POWER_MASK	BIT(26)
++
++struct clt_pcie {
++	struct dw_pcie pci;
++	void __iomem *apb;
++	void __iomem *phy;
++	void __iomem *crg;
++	void __iomem *pll;
++	void __iomem *sctrl;
++	void __iomem *pmctrl;
++	void __iomem *gpio;
++	struct gpio_desc *power_gpiod;
++	struct gpio_desc *perst_gpiod;
++	struct delayed_work rescan_work;
++	u32 rc_id;
++	u32 phy_version;
++	int perst_gpio;
++	int rescan_tries;
++	bool link_started;
++};
++
++static inline u32 clt_apb_read(struct clt_pcie *c, u32 reg)
++{
++	return readl(c->apb + reg);
++}
++
++static inline void clt_apb_write(struct clt_pcie *c, u32 reg, u32 val)
++{
++	writel(val, c->apb + reg);
++}
++
++static inline u32 clt_phy_read(struct clt_pcie *c, u32 reg)
++{
++	return readl(c->phy + APB_PHY_OFFSET + reg);
++}
++
++static inline void clt_phy_write(struct clt_pcie *c, u32 reg, u32 val)
++{
++	writel(val, c->phy + APB_PHY_OFFSET + reg);
++}
++
++static inline void clt_phy_native_write(struct clt_pcie *c, u32 reg, u32 val)
++{
++	writel(val, c->phy + reg);
++}
++
++static inline u32 clt_phy_native_read(struct clt_pcie *c, u32 reg)
++{
++	return readl(c->phy + reg);
++}
++
++static void clt_clk_pcie1_on(struct clt_pcie *c, u32 bits)
++{
++	writel(bits, c->crg + 0x000);
++}
++
++static void clt_clk_pcie0_on(struct clt_pcie *c, u32 bits)
++{
++	writel(bits, c->crg + CRG_PEREN1);
++}
++
++/*
++ * PERST is wired to a board hiv500 GPIO (gpio1 pin 14 for PCIe0,
++ * gpio3 pin 9 for PCIe1).  Prefer standard reset-gpios (GPIO_ACTIVE_LOW,
++ * where logical 1 asserts PERST# low and logical 0 releases PERST# high),
++ * with a non-exclusive MMIO fallback for legacy DTs.
++ */
++static void clt_perst_set(struct clt_pcie *c, int level)
++{
++	u32 bit, val;
++
++	if (c->perst_gpiod) {
++		/* level == 0 asserts PERST# (active), level == 1 releases */
++		gpiod_set_value_cansleep(c->perst_gpiod, level ? 0 : 1);
++		return;
++	}
++	if (!c->gpio || c->perst_gpio < 0)
++		return;
++
++	bit = c->perst_gpio;
++	val = BIT(bit + 16);
++	if (level)
++		val |= BIT(bit);
++	writel(val, c->gpio + 0x04);
++	writel(0x00100010, c->gpio + 0x08 + 4 * bit);
++}
++
++/* Gen3 TX de-emphasis / local FS-LF, from kphy_phy_ffe_cfg() */
++static void clt_phy_ffe_cfg(struct clt_pcie *c)
++{
++	u32 rtermk;
++
++	udelay(350);
++	rtermk = (clt_phy_native_read(c, 0x0a78) >> 8) & 1;
++	if (rtermk) {
++		clt_phy_native_write(c, 0x1550, 0x10002f00);
++		clt_phy_native_write(c, 0x1554, 0x0b003400);
++		clt_phy_native_write(c, 0x1558, 0x3f00);
++		clt_phy_native_write(c, 0x1408, 0xf3f);
++	} else {
++		clt_phy_native_write(c, 0x1408, 0xc2f);
++	}
++}
++
++static int clt_wait_phy_ready(struct clt_pcie *c)
++{
++	u32 val;
++	int i;
++
++	for (i = 0; i < 500; i++) {
++		val = clt_phy_native_read(c, PHY_PCS_POWER_STATUS);
++		if ((val >> 7) & 1)
++			return 0;
++		udelay(5);
++	}
++	dev_err(c->pci.dev, "PHY power-on timeout, status=%#x\n", val);
++	return -ETIMEDOUT;
++}
++
++static void clt_write_pll(struct clt_pcie *c, u32 reg, u32 val)
++{
++	writel(val, c->pll + reg);
++}
++
++/* FNPLL setup, straight from pcie-jun.c:pcie_fnpll_cfg_init_set() */
++static void clt_fnpll_init(struct clt_pcie *c)
++{
++	clt_write_pll(c, 0x0008, 0x0000008a);
++	clt_write_pll(c, 0x000c, 0x0000000c);
++	clt_write_pll(c, 0x0010, 0x000002be);
++	clt_write_pll(c, 0x0014, 0x00000000);
++	clt_write_pll(c, 0x0018, 0x00300000);
++	clt_write_pll(c, 0x001c, 0x026020a0);
++	clt_write_pll(c, 0x0024, 0x00012abc);
++	clt_write_pll(c, 0x0028, 0x03666e1f);
++	clt_write_pll(c, 0x002c, 0x6420030a);
++	clt_write_pll(c, 0x0030, 0x5620153f);
++	clt_write_pll(c, 0x0034, 0x2005b08e);
++	clt_write_pll(c, 0x0038, 0x00003543);
++	clt_write_pll(c, 0x003c, 0x00000000);
++	clt_write_pll(c, 0x0040, 0x00010000);
++	clt_write_pll(c, 0x0044, 0x00000003);
++	clt_write_pll(c, 0x0048, 0x000120ff);
++	clt_write_pll(c, 0x004c, 0x0080103f);
++	clt_write_pll(c, 0x0050, 0x80800a0a);
++	clt_write_pll(c, 0x0054, 0x8848d00f);
++	clt_write_pll(c, 0x005c, 0x00000000);
++	clt_write_pll(c, 0x0060, 0x00100010);
++	clt_write_pll(c, 0x0064, 0x0020a420);
++	clt_write_pll(c, 0x0068, 0x01fe1fff);
++	clt_write_pll(c, 0x006c, 0x000ff102);
++	clt_write_pll(c, 0x0070, 0x00000000);
++}
++
++static int clt_fnpll_enable(struct clt_pcie *c)
++{
++	u32 val;
++
++	clt_fnpll_init(c);
++	udelay(1);
++	/* EN = 0, BYPASS = 1, then FCW for 100MHz refclk */
++	writel(0x2, c->crg + PLL_CTRL0);
++	writel(PLL_FCW_100M, c->crg + PLL_FCW);
++	udelay(5);
++	writel(PLL_EN, c->crg + PLL_CTRL0);
++
++	return readl_poll_timeout(c->crg + PLL_STATE, val, val & PLL_LOCK,
++				  10, 100000);
++}
++
++/*
++ * kphy PHY init tables (from vendor 5.10 pcie-kport-phy-kphy.c).
++ * W515x (Kirin 9000C) DT phy nodes omit `version` (default 0 -> v1);
++ * using v2 causes Polling.Compliance (state4=0x4) once the PHY is cleanly
++ * reset across S4 hibernation or cold-reset recovery.  Allow DT override
++ * via `version = <1>` for boards that actually use v2.
++ */
++static const u32 clt_phy_init_tbl_v1[][2] = {
++	{0x00000000, 0x0b78},
++	{0x00000001, 0x1b24},
++	{0x00000000, 0x1b68},
++	{0x00010000, 0x0ac8},
++	{0x800400ff, 0x0b0c},
++	{0x0000000f, 0x1b18},
++	{0x00000600, 0x1b5c},
++	{0xee001b7f, 0x152c},
++	{0x0e151000, 0x1540},
++	{0x0041001f, 0x1a14},
++	{0x00004200, 0x15b4},
++	{0x0400001b, 0x1a1c},
++	{0x201f0010, 0x1534},
++	{0x201f0030, 0x1534},
++	{0x04000f99, 0x1a18},
++	{0x00011295, 0x1a20},
++	{0x25609104, 0x1564},
++	{0x00010053, 0x1548},
++	{0x23900020, 0x1530},
++	{0x26100030, 0x1530},
++	{0x0018f744, 0x1a04},
++	{0x0004e150, 0x15a0},
++	{0x04430104, 0x1524},
++	{0x00e66177, 0x0a70},
++	{0x000136e1, 0x0a84},
++	{0x26200780, 0x0a40},
++	{0x000000bb, 0x0a9c},
++	{0x0000001f, 0x1518},
++};
++
++static const u32 clt_phy_init_tbl_v2[][2] = {
++	{0x10000, 0x0ac8},
++	{0x800400ff, 0x0b0c},
++	{0x0, 0x0b78},
++	{0x1000, 0x1540},
++	{0x22201ff, 0x1a1c},
++	{0x4440000, 0x1a18},
++	{0x20180010, 0x1534},
++	{0x410018, 0x1a14},
++	{0x40410439, 0x1580},
++	{0x557, 0x1588},
++	{0x26100030, 0x1530},
++	{0x25, 0x1a10},
++	{0x30a354, 0x1a04},
++	{0xee001b7f, 0x152c},
++	{0x11295, 0x1a20},
++	{0x25a09104, 0x1564},
++	{0x10053, 0x1548},
++	{0x2010, 0x1c04},
++	{0x4e150, 0x15a0},
++	{0xe66177, 0x0a70},
++	{0x136e1, 0x0a84},
++	{0x26200780, 0x0a40},
++	{0xbb, 0x0a9c},
++	{0x6, 0x1b10},
++	{0xf, 0x1b18},
++	{0x0, 0x1b54},
++	{0x600, 0x1b5c},
++};
++
++static void clt_phy_init(struct clt_pcie *c)
++{
++	int i;
++
++	if (c->phy_version) {
++		for (i = 0; i < ARRAY_SIZE(clt_phy_init_tbl_v2); i++)
++			clt_phy_native_write(c, clt_phy_init_tbl_v2[i][1],
++					     clt_phy_init_tbl_v2[i][0]);
++	} else {
++		for (i = 0; i < ARRAY_SIZE(clt_phy_init_tbl_v1); i++)
++			clt_phy_native_write(c, clt_phy_init_tbl_v1[i][1],
++					     clt_phy_init_tbl_v1[i][0]);
++	}
++}
++
++static int clt_noc_exit_idle(struct clt_pcie *c)
++{
++	u32 mask = c->rc_id ? NOC_PCIE1_POWER_MASK : NOC_PCIE0_POWER_MASK;
++	u32 bits = c->rc_id ? NOC_PCIE1_POWER : NOC_PCIE0_POWER;
++	u32 val;
++	int i;
++
++	writel(mask, c->pmctrl + PMC_NOC_IDLEREQ);
++	for (i = 0; i < 1000; i++) {
++		val = readl(c->pmctrl + PMC_NOC_IDLE);
++		if (!(val & bits))
++			return 0;
++		udelay(1);
++	}
++	dev_err(c->pci.dev, "NoC idle exit timeout, state=%#x\n", val);
++	return -ETIMEDOUT;
++}
++
++static void clt_noc_enter_idle(struct clt_pcie *c)
++{
++	u32 mask = c->rc_id ? NOC_PCIE1_POWER_MASK : NOC_PCIE0_POWER_MASK;
++	u32 bits = c->rc_id ? NOC_PCIE1_POWER : NOC_PCIE0_POWER;
++	u32 val;
++	int i;
++
++	writel(mask | bits, c->pmctrl + PMC_NOC_IDLEREQ);
++	for (i = 0; i < 1000; i++) {
++		val = readl(c->pmctrl + PMC_NOC_IDLE);
++		if (val & bits)
++			return;
++		udelay(1);
++	}
++	dev_warn(c->pci.dev, "NoC idle enter timeout, state=%#x\n", val);
++}
++
++static int clt_ffa_call(struct clt_pcie *c, u32 fid)
++{
++	struct charlotte_ffa_data resp = { };
++	int ret;
++
++	ret = charlotte_ffa_call(fid, c->rc_id, 0, 0, 0, &resp);
++	if (ret) {
++		dev_err(c->pci.dev, "FFA %#x(rc%u) failed: %d\n",
++			fid, c->rc_id, ret);
++		return ret;
++	}
++
++	dev_info(c->pci.dev, "FFA %#x(rc%u) ok: %#lx %#lx %#lx\n",
++		 fid, c->rc_id, resp.data0, resp.data1, resp.data2);
++	return 0;
++}
++
++static int clt_power_on(struct clt_pcie *c)
++{
++	u32 val, assert = c->rc_id ? 0x00c00000 : 0x00000300;
++	u32 por_reset = c->rc_id ? RST_PCIE1_POR_N : RST_PCIE0_POR_N;
++
++	/* 1. APB clocks for PHY and controller */
++	if (c->rc_id)
++		clt_clk_pcie1_on(c, CLK_PCIE1_PHY | CLK_PCIE1_SYS);
++	else
++		clt_clk_pcie0_on(c, CLK_PCIE0_PHY | CLK_PCIE0_SYS);
++
++	/* 2. open the isolation cell between the controller and the NoC */
++	writel(c->rc_id ? SCTRL_PCIE1_ISO : SCTRL_PCIE0_ISO,
++	       c->sctrl + SCTRL_PCIE_ISO_DIS);
++	udelay(10);
++
++	/* 3. deassert controller reset + async bridge */
++	writel(assert, c->crg + CRG_PERRSTDIS0);
++	writel(c->rc_id ? RST_PCIE1_ASYNCBRG : RST_PCIE0_ASYNCBRG,
++	       c->crg + CRG_PERRSTDIS0);
++
++	/* 3. controller timeouts, PHY POR */
++	val = clt_apb_read(c, APB_CTRL25);
++	val &= ~CTRL25_TIMEOUT_MASK;
++	val |= CTRL25_TIMEOUT_VAL;
++	clt_apb_write(c, APB_CTRL25, val);
++
++	val = clt_phy_read(c, PHY_CTRL1);
++	val |= PHY_POR_N_RESET;
++	clt_phy_write(c, PHY_CTRL1, val);
++
++	/* 4. RC mode, PERST output, refclk mux */
++	val = clt_apb_read(c, APB_CTRL22);
++	val &= ~CTRL22_CLKREQ_OUT;
++	clt_apb_write(c, APB_CTRL22, val);
++
++	val = clt_apb_read(c, APB_CTRL7);
++	val &= ~PCIE_LTSSM_ENABLE_BIT;
++	val |= CTRL7_AUX_PWR_DET;
++	clt_apb_write(c, APB_CTRL7, val);
++
++	val = clt_apb_read(c, APB_CTRL0);
++	val &= ~(PCIE_TYPE_MASK << PCIE_TYPE_SHIFT);
++	val |= PCIE_TYPE_RC << PCIE_TYPE_SHIFT;
++	clt_apb_write(c, APB_CTRL0, val);
++
++	val = clt_apb_read(c, APB_CTRL12);
++	val &= ~PERST_IN_N_CTRL_BIT3;
++	val |= PERST_IN_N_CTRL_BIT2;
++	val |= PERST_OE_EN;
++	val &= ~PERST_OUT_N;
++	clt_apb_write(c, APB_CTRL12, val);
++
++	val = clt_phy_read(c, PHY_CTRL1);
++	val |= PHY_RESET;
++	val &= ~PHY_PIPE_LINE0_RESET;
++	clt_phy_write(c, PHY_CTRL1, val);
++
++	/* 5. FNPLL (100MHz PHY refclk) and refclk path */
++	if (clt_fnpll_enable(c))
++		dev_warn(c->pci.dev, "FNPLL did not lock\n");
++
++	val = clt_phy_read(c, PHY_CTRL0);
++	val &= ~PHY_REF_USE_CIO_PAD;
++	clt_phy_write(c, PHY_CTRL0, val);
++
++	/* HP/debounce gates + let HW drive phyref/io clocks */
++	if (c->rc_id) {
++		clt_clk_pcie1_on(c, CLK_PCIE1_HP | CLK_PCIE1_DEBOUNCE);
++		writel(CLK_PCIE1_PHYREF | BIT(5), c->crg + CRG_PERDIS0);
++		val = readl(c->crg + CRG_PCIECTRL1);
++		val &= ~(BIT(0) | BIT(1));
++		writel(val, c->crg + CRG_PCIECTRL1);
++		val &= ~BIT(6);
++		val &= ~BIT(9);
++		val &= ~BIT(11);
++		val &= ~BIT(28);
++		val &= ~BIT(29);
++		val |= BIT(27);
++		writel(val, c->crg + CRG_PCIECTRL1);
++	} else {
++		clt_clk_pcie0_on(c, CLK_PCIE0_HP | CLK_PCIE0_DEBOUNCE);
++		writel(CLK_PCIE0_PHYREF | BIT(7), c->crg + CRG_PERDIS1);
++		val = readl(c->crg + CRG_PCIECTRL0);
++		val &= ~(BIT(0) | BIT(1));	/* io/phyref HW bypass */
++		writel(val, c->crg + CRG_PCIECTRL0);
++		val &= ~(BIT(6) | BIT(9) | BIT(11) | BIT(28) | BIT(29));
++		val |= BIT(27);			/* oe=1 / ie=0, as in 5.10 */
++		writel(val, c->crg + CRG_PCIECTRL0);
++	}
++
++	/* phyio from CIO, disable SW io gate */
++	val = clt_apb_read(c, APB_CTRL21);
++	val &= ~(0x3 << 17);
++	clt_apb_write(c, APB_CTRL21, val);
++
++	if (c->rc_id) {
++		clt_clk_pcie1_on(c, CLK_PCIE1_ACLK | CLK_PCIE1_TBU);
++		clt_clk_pcie0_on(c, CLK_PCIE1_TCU);
++		writel(BIT(8) | SCTRL_PCIE1_AUX_EN, c->sctrl + SCTRL_PCIE_AUX);
++	} else {
++		clt_clk_pcie0_on(c, CLK_PCIE0_ACLK | CLK_PCIE0_TCU |
++				    CLK_PCIE0_TBU);
++		writel(BIT(8) | SCTRL_PCIE0_AUX_EN, c->sctrl + SCTRL_PCIE_AUX);
++	}
++
++	/* 6. PHY init */
++	clt_phy_init(c);
++
++	/* 7. deassert controller power-on reset */
++	writel(por_reset, c->crg + CRG_PERRSTDIS0);
++
++	/* 8. release PERST: pulse the board GPIO, then the internal one */
++	if (c->perst_gpiod || c->gpio) {
++		usleep_range(42000, 46000);
++		clt_perst_set(c, 0);
++		mdelay(100);
++		clt_perst_set(c, 1);
++	}
++
++	val = clt_apb_read(c, APB_CTRL12);
++	val |= PERST_IN_N_CTRL_BIT2;
++	val &= ~PERST_IN_N_CTRL_BIT3;
++	clt_apb_write(c, APB_CTRL12, val);
++
++	val = clt_apb_read(c, APB_CTRL23);
++	val |= CTRL23_SP_MEM_TRA;
++	clt_apb_write(c, APB_CTRL23, val);
++	val = clt_apb_read(c, APB_CTRL20);
++	val |= CTRL20_TP_MEM_TRA;
++	clt_apb_write(c, APB_CTRL20, val);
++
++	usleep_range(150000, 200000);
++
++	/* 9. TCU/TBU out of reset */
++	writel(c->rc_id ? (RST_PCIE1_TCU | RST_PCIE1_TBU)
++			: (RST_PCIE0_TCU | RST_PCIE0_TBU),
++	       c->crg + CRG_PERRSTDIS0);
++
++	/* 10. wait for PIPE clock and PHY */
++	for (val = 0; val < 100; val++) {
++		if (!(clt_phy_read(c, PHY_STATE0) & PHY_PIPE_CLK_STABLE))
++			break;
++		mdelay(1);
++	}
++	if (val == 100)
++		dev_warn(c->pci.dev, "PIPE clock not stable\n");
++
++	clt_phy_ffe_cfg(c);
++
++	if (clt_wait_phy_ready(c))
++		return -ETIMEDOUT;
++
++	val = clt_phy_read(c, PHY_CTRL39);
++	val |= PHY_RX_TERMINATION;
++	clt_phy_write(c, PHY_CTRL39, val);
++
++	/* 11. leave NoC power idle */
++	clt_noc_exit_idle(c);
++
++
++
++	val = clt_apb_read(c, APB_CTRL30);
++	if (c->rc_id)
++		val |= CTRL30_DBI_EP_SPLT;
++	else
++		val &= ~CTRL30_DBI_EP_SPLT;
++	clt_apb_write(c, APB_CTRL30, val);
++
++	/*
++	 * Route the CPU's DBI accesses through the ELBI slave.  The vendor
++	 * driver does this around every DBI read/write; on this SoC the
++	 * PCIe1 DBI window answers with a NoC external abort (SError) while
++	 * the bit is clear.
++	 */
++	val = clt_apb_read(c, APB_CTRL1);
++	val |= CTRL1_ELBI_DBI_EN;
++	clt_apb_write(c, APB_CTRL1, val);
++	udelay(10);
++
++	/*
++	 * Ask the secure world to route DMA around the HSDT0 TBU (we boot
++	 * without SMMU iommus attached to PCIe).  Calling GET_VREF_SEL /
++	 * SET_MEM_UNSEC on rc0 drops PCIe0 on W515x (UEFI already unsecures
++	 * PCIe0's MMIO window), whereas FID_PCIE_SET_TBU_BYPASS alone is
++	 * required on rc0 so ASM1064 SATA DMA does not hit Target Abort.
++	 */
++	if (c->rc_id) {
++		clt_ffa_call(c, FID_PCIE_GET_VREF_SEL);
++		clt_ffa_call(c, FID_PCIE_SET_MEM_UNSEC);
++	}
++	clt_ffa_call(c, FID_PCIE_SET_TBU_BYPASS);
++
++	dev_info(c->pci.dev,
++		 "state: ctrl0=%#x ctrl1=%#x ctrl30=%#x pciectrl=%#x pm_idle=%#x\n",
++		 clt_apb_read(c, APB_CTRL0), clt_apb_read(c, APB_CTRL1),
++		 clt_apb_read(c, APB_CTRL30),
++		 readl(c->crg + (c->rc_id ? CRG_PCIECTRL1 : CRG_PCIECTRL0)),
++		 readl(c->pmctrl + PMC_NOC_IDLE));
++
++	return 0;
++}
++
++/*
++ * Device DMA needs inbound iATU windows: without one the RC drops every
++ * device -> system-memory request, so rings and page tables that live in
++ * GART memory can never be fetched.  Declaring dma-ranges in the DT is not
++ * an option here -- the OF layer then hands the DMA API a window it cannot
++ * express as a 4 GiB iATU region, and the resulting addresses are bogus --
++ * so program the identity windows directly.  Each one stays inside a single
++ * 4 GiB block, which is what the controller supports.
++ */
++static const struct {
++	u64 start;
++	u64 size;
++} clt_dma_windows[] = {
++	{ 0x0000000000ULL, 0x100000000ULL },	/* 0 - 4 GiB */
++	{ 0x100000000ULL, 0x100000000ULL },	/* 4 - 8 GiB */
++	{ 0x200000000ULL, 0x100000000ULL },	/* 8 - 12 GiB */
++	{ 0x300000000ULL, 0x100000000ULL },	/* 12 - 16 GiB */
++	{ 0x800000000ULL, 0x100000000ULL },	/* 32 - 36 GiB (W515x high RAM) */
++};
++
++static void clt_prog_dma_windows(struct dw_pcie *pci)
++{
++	int i, ret;
++
++	for (i = 0; i < ARRAY_SIZE(clt_dma_windows); i++) {
++		ret = dw_pcie_prog_inbound_atu(pci, i, PCIE_ATU_TYPE_MEM,
++					       clt_dma_windows[i].start,
++					       clt_dma_windows[i].start,
++					       clt_dma_windows[i].size);
++		if (ret)
++			dev_warn(pci->dev,
++				 "inbound window %d (%#llx+%#llx) failed: %d\n",
++				 i, (unsigned long long)clt_dma_windows[i].start,
++				 (unsigned long long)clt_dma_windows[i].size, ret);
++	}
++}
++
++static bool clt_link_up(struct dw_pcie *pci)
++{
++	struct clt_pcie *c = container_of(pci, struct clt_pcie, pci);
++	u32 val;
++
++	/*
++	 * Force dw_pcie_host_init() to always invoke clt_start_link() after
++	 * dw_pcie_setup_rc() / dw_pcie_iatu_setup() so our 5 inbound iATU
++	 * DMA windows (including W515x 32-36 GiB high RAM) are programmed
++	 * even when UEFI/5.10 left the link already up across a warm reboot.
++	 */
++	if (!c->link_started)
++		return false;
++
++	val = dw_pcie_readl_dbi(pci, PCIE_PORT_DEBUG1);
++	return ((val & PCIE_PORT_DEBUG1_LINK_UP) &&
++		!(val & PCIE_PORT_DEBUG1_LINK_IN_TRAINING));
++}
++
++static int clt_wait_link_stable(struct dw_pcie *pci)
++{
++	int i, stable = 0;
++
++	/*
++	 * Wait for initial link-up and then let Gen1 -> Gen3 speed
++	 * renegotiation settle before returning to pci_host_probe();
++	 * ASM1064 briefly drops link_up during Gen3 equalization right
++	 * after initial Gen1 lock.
++	 */
++	for (i = 0; i < 100; i++) {
++		if (clt_link_up(pci))
++			break;
++		msleep(10);
++	}
++	msleep(200);
++	for (i = 0; i < 80; i++) {
++		if (clt_link_up(pci)) {
++			if (++stable >= 5)
++				return 1;
++		} else {
++			stable = 0;
++		}
++		msleep(10);
++	}
++	return clt_link_up(pci);
++}
++
++static void clt_retrain_to_max_speed(struct dw_pcie *pci)
++{
++	u8 pcie_cap;
++	u16 aer_cap, lnksta, lnkctl;
++	u32 val, speed;
++	int i, stable = 0;
++
++	pcie_cap = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
++	if (!pcie_cap)
++		return;
++
++	lnksta = dw_pcie_readw_dbi(pci, pcie_cap + PCI_EXP_LNKSTA);
++	speed = lnksta & PCI_EXP_LNKSTA_CLS;
++	if (speed >= 3)
++		return;
++
++	/*
++	 * Force Gen1 -> Gen3 speed negotiation BEFORE pci_host_probe()
++	 * enumerates endpoints and assigns BARs.  ASM1064 otherwise initiates
++	 * an autonomous Gen1 -> Gen3 switch after ahci probes, which can hit a
++	 * transient link-down reset and wipe both RC bridge and EP BARs.
++	 */
++	dw_pcie_dbi_ro_wr_en(pci);
++	val = dw_pcie_readl_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL);
++	val &= ~PORT_LOGIC_SPEED_CHANGE;
++	dw_pcie_writel_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL, val);
++	val |= PORT_LOGIC_SPEED_CHANGE;
++	dw_pcie_writel_dbi(pci, PCIE_LINK_WIDTH_SPEED_CONTROL, val);
++
++	lnkctl = dw_pcie_readw_dbi(pci, pcie_cap + PCI_EXP_LNKCTL);
++	lnkctl |= PCI_EXP_LNKCTL_RL;
++	dw_pcie_writew_dbi(pci, pcie_cap + PCI_EXP_LNKCTL, lnkctl);
++	dw_pcie_dbi_ro_wr_dis(pci);
++
++	for (i = 0; i < 60; i++) {
++		msleep(10);
++		if (clt_link_up(pci)) {
++			lnksta = dw_pcie_readw_dbi(pci, pcie_cap + PCI_EXP_LNKSTA);
++			if ((lnksta & PCI_EXP_LNKSTA_CLS) >= 2 && ++stable >= 5)
++				break;
++		} else {
++			stable = 0;
++		}
++	}
++
++	/* Re-ensure RC class/DMA windows and clear transition AER/status bits */
++	dw_pcie_dbi_ro_wr_en(pci);
++	dw_pcie_writew_dbi(pci, PCI_CLASS_DEVICE, PCI_CLASS_BRIDGE_PCI);
++	dw_pcie_dbi_ro_wr_dis(pci);
++	clt_prog_dma_windows(pci);
++
++	dw_pcie_writew_dbi(pci, PCI_STATUS, 0xffff);
++	dw_pcie_writew_dbi(pci, PCI_SEC_STATUS, 0xffff);
++	aer_cap = dw_pcie_find_ext_capability(pci, PCI_EXT_CAP_ID_ERR);
++	if (aer_cap) {
++		u32 cor_mask = dw_pcie_readl_dbi(pci, aer_cap + PCI_ERR_COR_MASK);
++
++		/* Mask Correctable Receiver Error (RxErr) to avoid post-resume log spam */
++		cor_mask |= PCI_ERR_COR_RCVR;
++		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_MASK, cor_mask);
++		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_UNCOR_STATUS, 0xffffffff);
++		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_STATUS, 0xffffffff);
++		dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_ROOT_STATUS, 0xffffffff);
++	}
++
++	lnksta = dw_pcie_readw_dbi(pci, pcie_cap + PCI_EXP_LNKSTA);
++	dev_info(pci->dev, "post-retrain: link=%d gen=%u x%u\n",
++		 clt_link_up(pci),
++		 lnksta & PCI_EXP_LNKSTA_CLS,
++		 (lnksta & PCI_EXP_LNKSTA_NLW) >> PCI_EXP_LNKSTA_NLW_SHIFT);
++}
++
++static int clt_start_link(struct dw_pcie *pci)
++{
++	struct clt_pcie *c = container_of(pci, struct clt_pcie, pci);
++	u32 val;
++	int attempt;
++
++	clt_prog_dma_windows(pci);
++	c->link_started = true;
++
++	for (attempt = 0; attempt < 2; attempt++) {
++		if (attempt > 0) {
++			dev_warn(pci->dev,
++				 "link not up (state4=%#x), pulsing PERST# for retry\n",
++				 clt_apb_read(c, APB_STATE4));
++			val = clt_apb_read(c, APB_CTRL7);
++			val &= ~PCIE_LTSSM_ENABLE_BIT;
++			clt_apb_write(c, APB_CTRL7, val);
++			if (c->perst_gpiod || c->gpio) {
++				clt_perst_set(c, 0);
++				msleep(20);
++				clt_perst_set(c, 1);
++				msleep(160);
++			} else {
++				msleep(50);
++			}
++		}
++
++		val = clt_apb_read(c, APB_CTRL7);
++		val |= PCIE_LTSSM_ENABLE_BIT;
++		clt_apb_write(c, APB_CTRL7, val);
++
++		if (clt_wait_link_stable(pci)) {
++			clt_retrain_to_max_speed(pci);
++			break;
++		}
++	}
++
++	dev_info(pci->dev, "start_link done: link=%d state4=%#x ib=%u ob=%u\n",
++		 clt_link_up(pci), clt_apb_read(c, APB_STATE4),
++		 pci->num_ib_windows, pci->num_ob_windows);
++	return 0;
++}
++
++static int clt_msi_init(struct dw_pcie_rp *pp)
++{
++	/* No wired MSI controller on this board: legacy INTx only for now. */
++	return 0;
++}
++
++static const struct dw_pcie_ops clt_pcie_ops = {
++	.link_up = clt_link_up,
++	.start_link = clt_start_link,
++};
++
++static const struct dw_pcie_host_ops clt_host_ops = {
++	.msi_init = clt_msi_init,
++};
++
++static ssize_t diag_show(struct device *dev, struct device_attribute *attr,
++			 char *buf)
++{
++	struct clt_pcie *c = dev_get_drvdata(dev);
++	struct dw_pcie *pci = &c->pci;
++	int i, len = 0;
++
++	len += sysfs_emit_at(buf, len,
++			     "apb: ctrl0=%#x ctrl1=%#x ctrl7=%#x ctrl12=%#x ctrl30=%#x state4=%#x\n",
++			     clt_apb_read(c, APB_CTRL0),
++			     clt_apb_read(c, APB_CTRL1),
++			     clt_apb_read(c, APB_CTRL7),
++			     clt_apb_read(c, APB_CTRL12),
++			     clt_apb_read(c, APB_CTRL30),
++			     clt_apb_read(c, APB_STATE4));
++	len += sysfs_emit_at(buf, len,
++			     "phy: ctrl0=%#x ctrl1=%#x ctrl39=%#x state0=%#x pwr=%#x\n",
++			     clt_phy_read(c, PHY_CTRL0),
++			     clt_phy_read(c, PHY_CTRL1),
++			     clt_phy_read(c, PHY_CTRL39),
++			     clt_phy_read(c, PHY_STATE0),
++			     clt_phy_native_read(c, PHY_PCS_POWER_STATUS));
++	len += sysfs_emit_at(buf, len,
++			     "crg: stat0=%#x stat1=%#x rst=%#x pll0=%#x fcw=%#x pll_st=%#x pcie0=%#x\n",
++			     readl(c->crg + 0x008), readl(c->crg + 0x018),
++			     readl(c->crg + 0x068), readl(c->crg + PLL_CTRL0),
++			     readl(c->crg + PLL_FCW), readl(c->crg + PLL_STATE),
++			     readl(c->crg + CRG_PCIECTRL0));
++	len += sysfs_emit_at(buf, len, "dbi: id=%#x cmd=%#x dbg1=%#x link=%d\n",
++			     dw_pcie_readl_dbi(pci, 0x00),
++			     dw_pcie_readl_dbi(pci, 0x04),
++			     dw_pcie_readl_dbi(pci, PCIE_PORT_DEBUG1),
++			     clt_link_up(pci));
++	if (pci->atu_base) {
++		for (i = 0; i < ARRAY_SIZE(clt_dma_windows); i++) {
++			void __iomem *ib = pci->atu_base + (i << 9) + 0x100;
++
++			len += sysfs_emit_at(buf, len,
++					     "ib[%d]: base=%#x_%08x lim=%#x_%08x tgt=%#x_%08x c1=%#x c2=%#x\n",
++					     i,
++					     readl(ib + PCIE_ATU_UPPER_BASE),
++					     readl(ib + PCIE_ATU_LOWER_BASE),
++					     readl(ib + PCIE_ATU_UPPER_LIMIT),
++					     readl(ib + PCIE_ATU_LIMIT),
++					     readl(ib + PCIE_ATU_UPPER_TARGET),
++					     readl(ib + PCIE_ATU_LOWER_TARGET),
++					     readl(ib + PCIE_ATU_REGION_CTRL1),
++					     readl(ib + PCIE_ATU_REGION_CTRL2));
++		}
++	}
++	return len;
++}
++static DEVICE_ATTR_RO(diag);
++
++static ssize_t tbu_bypass_store(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct clt_pcie *c = dev_get_drvdata(dev);
++	unsigned long val;
++	int ret;
++
++	ret = kstrtoul(buf, 0, &val);
++	if (ret)
++		return ret;
++	if (val == 1)
++		clt_ffa_call(c, FID_PCIE_SET_TBU_BYPASS);
++	else if (val == 2)
++		clt_ffa_call(c, FID_PCIE_SET_MEM_UNSEC);
++	return count;
++}
++static DEVICE_ATTR_WO(tbu_bypass);
++
++static void clt_rescan_work(struct work_struct *work)
++{
++	struct clt_pcie *c = container_of(work, struct clt_pcie,
++					  rescan_work.work);
++	struct dw_pcie *pci = &c->pci;
++
++	if (!clt_link_up(pci)) {
++		if (++c->rescan_tries < 240)
++			schedule_delayed_work(&c->rescan_work,
++					      msecs_to_jiffies(500));
++		else
++			dev_info(pci->dev,
++				 "deferred link-up poll expired after %ds (state4=%#x)\n",
++				 (c->rescan_tries * 500) / 1000,
++				 clt_apb_read(c, APB_STATE4));
++		return;
++	}
++
++	msleep(100);
++	clt_retrain_to_max_speed(pci);
++	clt_prog_dma_windows(pci);
++	if (pci->pp.bridge && pci->pp.bridge->bus) {
++		dev_info(pci->dev,
++			 "deferred link-up detected after %d.%ds (state4=%#x), rescanning PCI bus\n",
++			 (c->rescan_tries * 500) / 1000,
++			 ((c->rescan_tries * 500) % 1000) / 100,
++			 clt_apb_read(c, APB_STATE4));
++		pci_lock_rescan_remove();
++		pci_rescan_bus(pci->pp.bridge->bus);
++		pci_unlock_rescan_remove();
++	}
++}
++
++static int clt_pcie_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct clt_pcie *c;
++	struct dw_pcie *pci;
++	int ret;
++
++	c = devm_kzalloc(dev, sizeof(*c), GFP_KERNEL);
++	if (!c)
++		return -ENOMEM;
++
++	pci = &c->pci;
++	pci->dev = dev;
++	pci->ops = &clt_pcie_ops;
++	INIT_DELAYED_WORK(&c->rescan_work, clt_rescan_work);
++
++	platform_set_drvdata(pdev, c);
++
++	/* Map DBI early so the power-on sequence can sanity check it. */
++	pci->dbi_base = devm_platform_ioremap_resource_byname(pdev, "dbi");
++	if (IS_ERR(pci->dbi_base))
++		return PTR_ERR(pci->dbi_base);
++	pci->dbi_phys_addr = 0;
++
++	c->apb = devm_platform_ioremap_resource_byname(pdev, "apb");
++	if (IS_ERR(c->apb))
++		return PTR_ERR(c->apb);
++	c->phy = devm_platform_ioremap_resource_byname(pdev, "phy");
++	if (IS_ERR(c->phy))
++		return PTR_ERR(c->phy);
++	/* CRG/PLL/SCTRL/PMCTRL are shared between both controllers, so map
++	 * them without claiming the resources (the second RC would otherwise
++	 * fail with -EBUSY).
++	 */
++	{
++		struct resource *r;
++
++		r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "crg");
++		if (!r)
++			return -ENODEV;
++		c->crg = devm_ioremap(dev, r->start, resource_size(r));
++		r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pll");
++		if (!r)
++			return -ENODEV;
++		c->pll = devm_ioremap(dev, r->start, resource_size(r));
++		r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "sctrl");
++		if (!r)
++			return -ENODEV;
++		c->sctrl = devm_ioremap(dev, r->start, resource_size(r));
++		r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "pmctrl");
++		if (!r)
++			return -ENODEV;
++		c->pmctrl = devm_ioremap(dev, r->start, resource_size(r));
++		if (!c->crg || !c->pll || !c->sctrl || !c->pmctrl)
++			return -ENOMEM;
++	}
++
++	c->power_gpiod = devm_gpiod_get_optional(dev, "power", GPIOD_OUT_HIGH);
++	if (IS_ERR(c->power_gpiod))
++		return dev_err_probe(dev, PTR_ERR(c->power_gpiod),
++				     "failed to get power-gpios\n");
++	if (c->power_gpiod)
++		msleep(20);
++
++	c->perst_gpiod = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_HIGH);
++	if (IS_ERR(c->perst_gpiod))
++		return dev_err_probe(dev, PTR_ERR(c->perst_gpiod),
++				     "failed to get reset-gpios\n");
++
++	c->perst_gpio = -1;
++	if (!c->perst_gpiod) {
++		struct resource *r = platform_get_resource_byname(pdev, IORESOURCE_MEM, "gpio");
++
++		if (r)
++			c->gpio = devm_ioremap(dev, r->start, resource_size(r));
++		of_property_read_u32(dev->of_node, "perst-gpio", &c->perst_gpio);
++		if (!c->gpio)
++			dev_warn(dev, "no perst GPIO configured, skipping PERST\n");
++	}
++
++	if (of_property_read_u32(dev->of_node, "rc-id", &c->rc_id))
++		c->rc_id = 0;
++	if (of_property_read_u32(dev->of_node, "phy-version", &c->phy_version))
++		c->phy_version = 0;
++
++	dev_info(dev, "PCIe%u power-on\n", c->rc_id);
++	ret = clt_power_on(c);
++	if (ret) {
++		dev_err(dev, "power-on failed: %d\n", ret);
++		return ret;
++	}
++
++	pci->pp.ops = &clt_host_ops;
++
++	dev_info(dev, "dbi_base=%px smccc=%#x\n", pci->dbi_base,
++		 arm_smccc_get_version());
++
++	dev_info(dev, "DBI id=%#x link=%d\n", dw_pcie_read_dbi(pci, 0, 4),
++		 dw_pcie_link_up(pci));
++
++	ret = dw_pcie_host_init(&pci->pp);
++	if (ret) {
++		dev_err(dev, "host init failed: %d\n", ret);
++		return ret;
++	}
++
++	device_create_file(dev, &dev_attr_diag);
++	device_create_file(dev, &dev_attr_tbu_bypass);
++
++	dev_info(dev, "host ready, link=%d\n", dw_pcie_link_up(pci));
++	if (!dw_pcie_link_up(pci)) {
++		dev_info(dev, "scheduling deferred link-up rescan\n");
++		schedule_delayed_work(&c->rescan_work, msecs_to_jiffies(500));
++	}
++	return 0;
++}
++
++static bool clt_is_powered_on(struct clt_pcie *c)
++{
++	u32 clk_stat, iso_stat;
++	u32 apb_clks = c->rc_id ? (CLK_PCIE1_PHY | CLK_PCIE1_SYS)
++				: (CLK_PCIE0_PHY | CLK_PCIE0_SYS);
++	u32 iso_bit = c->rc_id ? SCTRL_PCIE1_ISO : SCTRL_PCIE0_ISO;
++
++	clk_stat = readl(c->crg + (c->rc_id ? 0x008 : 0x018));
++	iso_stat = readl(c->sctrl + 0x008);
++
++	return ((clk_stat & apb_clks) == apb_clks) && !(iso_stat & iso_bit);
++}
++
++static void clt_power_off(struct clt_pcie *c)
++{
++	u32 val, assert = c->rc_id ? 0x00c00000 : 0x00000300;
++	u32 por_reset = c->rc_id ? RST_PCIE1_POR_N : RST_PCIE0_POR_N;
++
++	if (!clt_is_powered_on(c))
++		return;
++
++	/* 1. Stop LTSSM and assert PERST# low */
++	val = clt_apb_read(c, APB_CTRL7);
++	val &= ~PCIE_LTSSM_ENABLE_BIT;
++	clt_apb_write(c, APB_CTRL7, val);
++
++	clt_perst_set(c, 0);
++	val = clt_apb_read(c, APB_CTRL12);
++	val &= ~PERST_OUT_N;
++	clt_apb_write(c, APB_CTRL12, val);
++	udelay(20);
++
++	/* 2. Park NoC port in idle before asserting resets */
++	clt_noc_enter_idle(c);
++
++	/* 3. Put PHY back in reset */
++	val = clt_phy_read(c, PHY_CTRL1);
++	val &= ~(PHY_RESET | PHY_POR_N_RESET);
++	val |= PHY_PIPE_LINE0_RESET;
++	clt_phy_write(c, PHY_CTRL1, val);
++
++	/* 4. Assert CRG resets (controller + async bridge + TCU/TBU + POR_N) */
++	writel(por_reset | assert |
++	       (c->rc_id ? (RST_PCIE1_ASYNCBRG | RST_PCIE1_TCU | RST_PCIE1_TBU)
++			 : (RST_PCIE0_ASYNCBRG | RST_PCIE0_TCU | RST_PCIE0_TBU)),
++	       c->crg + CRG_PERRSTEN0);
++	udelay(10);
++
++	/* 5. Bypass/disable FNPLL and close isolation cell */
++	writel(0x2, c->crg + PLL_CTRL0);
++	writel(c->rc_id ? SCTRL_PCIE1_ISO : SCTRL_PCIE0_ISO,
++	       c->sctrl + SCTRL_PCIE_ISO_EN);
++	udelay(10);
++
++	/* 6. Gate controller/PHY clocks */
++	if (c->rc_id) {
++		writel(CLK_PCIE1_ACLK | CLK_PCIE1_TBU | CLK_PCIE1_HP |
++		       CLK_PCIE1_DEBOUNCE | CLK_PCIE1_PHY | CLK_PCIE1_SYS,
++		       c->crg + CRG_PERDIS0);
++	} else {
++		writel(CLK_PCIE0_ACLK | CLK_PCIE0_TCU | CLK_PCIE0_TBU |
++		       CLK_PCIE0_HP | CLK_PCIE0_DEBOUNCE | CLK_PCIE0_PHY |
++		       CLK_PCIE0_SYS,
++		       c->crg + CRG_PERDIS1);
++	}
++}
++
++static void clt_pcie_shutdown(struct platform_device *pdev)
++{
++	struct clt_pcie *c = platform_get_drvdata(pdev);
++
++	if (!c)
++		return;
++
++	cancel_delayed_work_sync(&c->rescan_work);
++	dev_info(&pdev->dev, "PCIe%u clean shutdown\n", c->rc_id);
++	clt_power_off(c);
++}
++
++static int clt_pcie_freeze_noirq(struct device *dev)
++{
++	struct clt_pcie *c = dev_get_drvdata(dev);
++
++	if (!c)
++		return 0;
++
++	cancel_delayed_work_sync(&c->rescan_work);
++	dev_info(dev, "PCIe%u S4 power-off\n", c->rc_id);
++	clt_power_off(c);
++	c->link_started = false;
++	return 0;
++}
++
++static int clt_pcie_restore_noirq(struct device *dev)
++{
++	struct clt_pcie *c = dev_get_drvdata(dev);
++	struct dw_pcie *pci;
++	u16 aer_cap;
++	int ret;
++
++	if (!c)
++		return 0;
++
++	pci = &c->pci;
++	cancel_delayed_work_sync(&c->rescan_work);
++
++	if (c->power_gpiod) {
++		gpiod_direction_output(c->power_gpiod, 1);
++		msleep(20);
++	}
++	if (c->perst_gpiod)
++		gpiod_direction_output(c->perst_gpiod, 1);
++
++	/*
++	 * Always start from a clean reset/power-off state before clt_power_on()
++	 * so DBI/ELBI cannot remain wedged (0xffffffff) across the boot-kernel
++	 * to restored-kernel S4 handoff.
++	 */
++	if (clt_is_powered_on(c)) {
++		clt_power_off(c);
++		msleep(10);
++	}
++
++	dev_info(dev, "PCIe%u S4 power-on\n", c->rc_id);
++	ret = clt_power_on(c);
++	if (ret) {
++		dev_err(dev, "PCIe%u S4 power-on failed: %d\n", c->rc_id, ret);
++		return ret;
++	}
++
++	dev_info(dev, "PCIe%u S4 DBI id=%#x\n", c->rc_id,
++		 dw_pcie_read_dbi(pci, 0, 4));
++
++	dw_pcie_setup_rc(&pci->pp);
++	c->link_started = false;
++	clt_start_link(pci);
++
++	if (clt_link_up(pci)) {
++		dw_pcie_dbi_ro_wr_en(pci);
++		dw_pcie_writew_dbi(pci, PCI_CLASS_DEVICE, PCI_CLASS_BRIDGE_PCI);
++		dw_pcie_dbi_ro_wr_dis(pci);
++		clt_prog_dma_windows(pci);
++
++		aer_cap = dw_pcie_find_ext_capability(pci, PCI_EXT_CAP_ID_ERR);
++		if (aer_cap) {
++			u32 cor_mask = dw_pcie_readl_dbi(pci, aer_cap + PCI_ERR_COR_MASK);
++
++			cor_mask |= PCI_ERR_COR_RCVR;
++			dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_MASK, cor_mask);
++			dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_UNCOR_STATUS, 0xffffffff);
++			dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_COR_STATUS, 0xffffffff);
++			dw_pcie_writel_dbi(pci, aer_cap + PCI_ERR_ROOT_STATUS, 0xffffffff);
++		}
++	} else {
++		c->rescan_tries = 0;
++		schedule_delayed_work(&c->rescan_work, msecs_to_jiffies(500));
++	}
++
++	return 0;
++}
++
++static const struct dev_pm_ops clt_pcie_pm_ops = {
++	.freeze_noirq = pm_sleep_ptr(clt_pcie_freeze_noirq),
++	.thaw_noirq = pm_sleep_ptr(clt_pcie_restore_noirq),
++	.poweroff_noirq = pm_sleep_ptr(clt_pcie_freeze_noirq),
++	.restore_noirq = pm_sleep_ptr(clt_pcie_restore_noirq),
++};
++
++static const struct of_device_id clt_pcie_of_match[] = {
++	{ .compatible = "hisilicon,charlotte-pcie" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, clt_pcie_of_match);
++
++static struct platform_driver clt_pcie_driver = {
++	.probe = clt_pcie_probe,
++	.shutdown = clt_pcie_shutdown,
++	.driver = {
++		.name = "charlotte-pcie",
++		.of_match_table = clt_pcie_of_match,
++		.pm = pm_sleep_ptr(&clt_pcie_pm_ops),
++	},
++};
++builtin_platform_driver(clt_pcie_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("HiSilicon Kirin 9000C PCIe host glue");
+diff --git a/drivers/pci/controller/dwc/pcie-designware-host.c b/drivers/pci/controller/dwc/pcie-designware-host.c
+index 48e4a887b..eda90e828 100644
+--- a/drivers/pci/controller/dwc/pcie-designware-host.c
++++ b/drivers/pci/controller/dwc/pcie-designware-host.c
+@@ -565,6 +565,45 @@ static int dw_pcie_host_get_resources(struct dw_pcie_rp *pp)
+ 	return 0;
+ }
+ 
++struct dw_diag_notifier {
++	struct notifier_block nb;
++	struct dw_pcie_rp *pp;
++};
++
++static int dw_diag_notify(struct notifier_block *nb, unsigned long action,
++			  void *data)
++{
++	struct dw_diag_notifier *diag = container_of(nb, struct dw_diag_notifier, nb);
++	struct device *dev = data;
++	struct pci_dev *pdev = to_pci_dev(dev);
++
++	if (action != BUS_NOTIFY_BIND_DRIVER &&
++	    action != BUS_NOTIFY_BOUND_DRIVER &&
++	    action != BUS_NOTIFY_DRIVER_NOT_BOUND)
++		return NOTIFY_DONE;
++	if (pdev->vendor != PCI_VENDOR_ID_ATI ||
++	    pci_find_host_bridge(pdev->bus) != diag->pp->bridge)
++		return NOTIFY_DONE;
++	dev_info(dev, "DIAG618 bind notification=%lu\n", action);
++	if (action == BUS_NOTIFY_BIND_DRIVER && pdev->device == 0x6611) {
++		u32 bar0 = 0, bar1 = 0;
++
++		pci_write_config_dword(pdev, PCI_BASE_ADDRESS_0, 0x90000000);
++		pci_write_config_dword(pdev, PCI_BASE_ADDRESS_1, 0);
++		pci_read_config_dword(pdev, PCI_BASE_ADDRESS_0, &bar0);
++		pci_read_config_dword(pdev, PCI_BASE_ADDRESS_1, &bar1);
++		dev_info(dev, "DIAG618 BAR0 relocated=%#x/%#x\n", bar0, bar1);
++	}
++	return NOTIFY_DONE;
++}
++
++static void dw_diag_unregister(void *data)
++{
++	struct dw_diag_notifier *diag = data;
++
++	bus_unregister_notifier(&pci_bus_type, &diag->nb);
++}
++
+ int dw_pcie_host_init(struct dw_pcie_rp *pp)
+ {
+ 	struct dw_pcie *pci = to_dw_pcie_from_pp(pp);
+@@ -667,6 +706,21 @@ int dw_pcie_host_init(struct dw_pcie_rp *pp)
+ 	/* Ignore errors, the link may come up later */
+ 	dw_pcie_wait_for_link(pci);
+ 
++	if (of_device_is_compatible(dev->of_node, "hisilicon,charlotte-pcie")) {
++		struct dw_diag_notifier *diag;
++
++		diag = devm_kzalloc(dev, sizeof(*diag), GFP_KERNEL);
++		if (diag) {
++			diag->pp = pp;
++			diag->nb.notifier_call = dw_diag_notify;
++			ret = bus_register_notifier(&pci_bus_type, &diag->nb);
++			if (!ret)
++				ret = devm_add_action_or_reset(dev, dw_diag_unregister, diag);
++			if (ret)
++				dev_warn(dev, "DIAG618 notifier failed: %d\n", ret);
++		}
++	}
++
+ 	ret = pci_host_probe(bridge);
+ 	if (ret)
+ 		goto err_stop_link;
+diff --git a/drivers/pci/controller/dwc/pcie-designware.c b/drivers/pci/controller/dwc/pcie-designware.c
+index f2e2dbae0..189a71783 100644
+--- a/drivers/pci/controller/dwc/pcie-designware.c
++++ b/drivers/pci/controller/dwc/pcie-designware.c
+@@ -600,6 +600,60 @@ static inline void dw_pcie_writel_atu_ib(struct dw_pcie *pci, u32 index, u32 reg
+ 	dw_pcie_writel_atu(pci, PCIE_ATU_REGION_DIR_IB, index, reg, val);
+ }
+ 
++void dw_pcie_diag_ib(struct dw_pcie *pci, const char *stage)
++{
++	u32 i;
++
++	dev_info(pci->dev, "DIAG618 %s: ib=%u ob=%u align=%#llx limit=%#llx\n",
++		 stage, pci->num_ib_windows, pci->num_ob_windows,
++		 (unsigned long long)pci->region_align,
++		 (unsigned long long)pci->region_limit);
++	for (i = 0; i < pci->num_ib_windows; i++) {
++		u32 c1 = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_REGION_CTRL1);
++		u32 c2 = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_REGION_CTRL2);
++		u32 bh = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_UPPER_BASE);
++		u32 bl = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_LOWER_BASE);
++		u32 lh = bh;
++		u32 ll = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_LIMIT);
++		u32 th = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_UPPER_TARGET);
++		u32 tl = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_LOWER_TARGET);
++
++		if (dw_pcie_ver_is_ge(pci, 460A))
++			lh = dw_pcie_readl_atu_ib(pci, i, PCIE_ATU_UPPER_LIMIT);
++		dev_info(pci->dev,
++			 "DIAG618 ib%u en=%u type=%#x ctrl1=%#x ctrl2=%#x base=%08x%08x limit=%08x%08x target=%08x%08x\n",
++			 i, !!(c2 & PCIE_ATU_ENABLE), c1 & 0x1f, c1, c2,
++			 bh, bl, lh, ll, th, tl);
++	}
++}
++EXPORT_SYMBOL_GPL(dw_pcie_diag_ib);
++
++void dw_pcie_diag_ob(struct dw_pcie *pci, const char *stage)
++{
++	u32 i;
++
++	dev_info(pci->dev, "DIAG618 %s: ob dump n=%u\n", stage,
++		 pci->num_ob_windows);
++	for (i = 0; i < pci->num_ob_windows; i++) {
++		u32 c1 = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_REGION_CTRL1);
++		u32 c2 = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_REGION_CTRL2);
++		u32 bh = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_UPPER_BASE);
++		u32 bl = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_LOWER_BASE);
++		u32 lh = bh;
++		u32 ll = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_LIMIT);
++		u32 th = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_UPPER_TARGET);
++		u32 tl = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_LOWER_TARGET);
++
++		if (dw_pcie_ver_is_ge(pci, 460A))
++			lh = dw_pcie_readl_atu_ob(pci, i, PCIE_ATU_UPPER_LIMIT);
++		dev_info(pci->dev,
++			 "DIAG618 ob%u en=%u type=%#x ctrl1=%#x ctrl2=%#x base=%08x%08x limit=%08x%08x target=%08x%08x\n",
++			 i, !!(c2 & PCIE_ATU_ENABLE), c1 & 0x1f, c1, c2,
++			 bh, bl, lh, ll, th, tl);
++	}
++}
++EXPORT_SYMBOL_GPL(dw_pcie_diag_ob);
++
+ int dw_pcie_prog_inbound_atu(struct dw_pcie *pci, int index, int type,
+ 			     u64 parent_bus_addr, u64 pci_addr, u64 size)
+ {
+diff --git a/drivers/pci/controller/dwc/pcie-designware.h b/drivers/pci/controller/dwc/pcie-designware.h
+index c01634c02..1b162883e 100644
+--- a/drivers/pci/controller/dwc/pcie-designware.h
++++ b/drivers/pci/controller/dwc/pcie-designware.h
+@@ -577,6 +577,8 @@ int dw_pcie_wait_for_link(struct dw_pcie *pci);
+ int dw_pcie_link_get_max_link_width(struct dw_pcie *pci);
+ int dw_pcie_prog_outbound_atu(struct dw_pcie *pci,
+ 			      const struct dw_pcie_ob_atu_cfg *atu);
++void dw_pcie_diag_ib(struct dw_pcie *pci, const char *stage);
++void dw_pcie_diag_ob(struct dw_pcie *pci, const char *stage);
+ int dw_pcie_prog_inbound_atu(struct dw_pcie *pci, int index, int type,
+ 			     u64 parent_bus_addr, u64 pci_addr, u64 size);
+ int dw_pcie_prog_ep_inbound_atu(struct dw_pcie *pci, u8 func_no, int index,
+-- 
+2.56.1
+
