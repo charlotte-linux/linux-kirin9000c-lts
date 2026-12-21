@@ -43,7 +43,7 @@ echo "[build] Building Image, ${dtb_targets[*]}, and modules (-j${JOBS}) ..."
 make -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 LOCALVERSION="${LOCALVER}" -j"${JOBS}" \
     Image "${dtb_targets[@]}" modules
 
-KREL="$(make -s -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 LOCALVERSION="${LOCALVER}" kernelrelease)"
+KREL="$(cat "${OBJ_DIR}/include/config/kernel.release" 2>/dev/null || make -s --no-print-directory -C "$SRC_DIR" O="$OBJ_DIR" ARCH=arm64 LOCALVERSION="${LOCALVER}" kernelrelease)"
 echo "[build] Staging artifacts for ${KREL} -> ${OUT_DIR}"
 
 cp -v "${OBJ_DIR}/arch/arm64/boot/Image" "${OUT_DIR}/vmlinuz-${KREL}"
