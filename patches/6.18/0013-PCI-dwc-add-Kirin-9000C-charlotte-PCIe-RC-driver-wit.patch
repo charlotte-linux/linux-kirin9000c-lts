@@ -1,17 +1,23 @@
-From 5297f43d0550848445d9e3288802b8161c72281d Mon Sep 17 00:00:00 2001
+From a94770a953884c274694f8feac51a8ec8d0981f8 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:44 +0800
+Date: Mon, 21 Dec 2026 16:34:54 +0800
 Subject: [PATCH] PCI: dwc: add Kirin 9000C charlotte PCIe RC driver with S4
  power-cycle
 
+Add Kirin 9000C DesignWare PCIe host glue with kphy v1 init sequence, FF-A TBU
+bypass, inbound iATU setup, and S4 hibernation power-cycle restoration.
+
+Based-on: GXDE-OS/linux-mainline-hisi-9000c (meixu0 / cha2333 and contributors), patches 0007, 0009, 0020
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/pci/controller/dwc/Kconfig            |   11 +
  drivers/pci/controller/dwc/Makefile           |    1 +
- drivers/pci/controller/dwc/pcie-charlotte.c   | 1278 +++++++++++++++++
+ drivers/pci/controller/dwc/pcie-charlotte.c   | 1282 +++++++++++++++++
  .../pci/controller/dwc/pcie-designware-host.c |   54 +
  drivers/pci/controller/dwc/pcie-designware.c  |   54 +
  drivers/pci/controller/dwc/pcie-designware.h  |    2 +
- 6 files changed, 1400 insertions(+)
+ 6 files changed, 1404 insertions(+)
  create mode 100644 drivers/pci/controller/dwc/pcie-charlotte.c
 
 diff --git a/drivers/pci/controller/dwc/Kconfig b/drivers/pci/controller/dwc/Kconfig
@@ -45,12 +51,16 @@ index 7ae28f3b0..2c7196cd0 100644
 +obj-$(CONFIG_PCIE_CHARLOTTE) += pcie-charlotte.o
 diff --git a/drivers/pci/controller/dwc/pcie-charlotte.c b/drivers/pci/controller/dwc/pcie-charlotte.c
 new file mode 100644
-index 000000000..a6a90378c
+index 000000000..14eaf9cd0
 --- /dev/null
 +++ b/drivers/pci/controller/dwc/pcie-charlotte.c
-@@ -0,0 +1,1278 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,1282 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) Huawei Technologies Co., Ltd. (based on vendor pcie-kport/pcie-jun GPL-2.0 driver)
++ * Copyright (c) 2025-2026 GXDE-OS/linux-mainline-hisi-9000c contributors
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * PCIe host controller glue for HiSilicon Kirin 9000C ("charlotte").
 + *
 + * The SoC has two DesignWare-based PCIe root complexes hidden behind a

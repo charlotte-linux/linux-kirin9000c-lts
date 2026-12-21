@@ -1,15 +1,20 @@
-From bb6e9b17d91aef21ae461cad846be88c924a4b1a Mon Sep 17 00:00:00 2001
+From 9bb142433b2a1e8f8840062fe83c7eefb722079a Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:40 +0800
+Date: Mon, 21 Dec 2026 16:34:49 +0800
 Subject: [PATCH] tty: serial: add HiSilicon UART V500 earlycon and serial
  driver
 
+Add minimal earlycon and serial console drivers for the HiSilicon UART V500.
+
+Based-on: GXDE-OS/linux-mainline-hisi-9000c (meixu0 / cha2333 and contributors), patch 0002
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/tty/serial/Kconfig              |  31 ++
  drivers/tty/serial/Makefile             |   2 +
- drivers/tty/serial/uart-v500-earlycon.c |  61 +++
- drivers/tty/serial/uart-v500.c          | 530 ++++++++++++++++++++++++
- 4 files changed, 624 insertions(+)
+ drivers/tty/serial/uart-v500-earlycon.c |  65 +++
+ drivers/tty/serial/uart-v500.c          | 534 ++++++++++++++++++++++++
+ 4 files changed, 632 insertions(+)
  create mode 100644 drivers/tty/serial/uart-v500-earlycon.c
  create mode 100644 drivers/tty/serial/uart-v500.c
 
@@ -69,12 +74,16 @@ index a2ccbc508..133cb3e64 100644
  # which share ttySx minor node space.  Otherwise console device
 diff --git a/drivers/tty/serial/uart-v500-earlycon.c b/drivers/tty/serial/uart-v500-earlycon.c
 new file mode 100644
-index 000000000..30659aeee
+index 000000000..4fc9db507
 --- /dev/null
 +++ b/drivers/tty/serial/uart-v500-earlycon.c
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,65 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) Huawei Technologies Co., Ltd. (based on vendor uart_v500 GPL-2.0 driver)
++ * Copyright (c) 2025-2026 GXDE-OS/linux-mainline-hisi-9000c contributors
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * Early console for the HiSilicon UART V500.
 + *
 + * Minimal port of the vendor earlycon from:
@@ -136,12 +145,16 @@ index 000000000..30659aeee
 +OF_EARLYCON_DECLARE(uart_v500, "hisilicon,uart", uart_v500_early_setup);
 diff --git a/drivers/tty/serial/uart-v500.c b/drivers/tty/serial/uart-v500.c
 new file mode 100644
-index 000000000..18a91c887
+index 000000000..01d45e4c7
 --- /dev/null
 +++ b/drivers/tty/serial/uart-v500.c
-@@ -0,0 +1,530 @@
+@@ -0,0 +1,534 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) Huawei Technologies Co., Ltd. (based on vendor uart_v500 GPL-2.0 driver)
++ * Copyright (c) 2025-2026 GXDE-OS/linux-mainline-hisi-9000c contributors
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * Minimal serial driver for the HiSilicon UART V500.
 + *
 + * Register layout is taken from the vendor driver (GPL-2.0),
@@ -667,7 +680,7 @@ index 000000000..18a91c887
 +}
 +module_exit(v500_exit);
 +
-+MODULE_AUTHOR("charlotte bring-up");
++MODULE_AUTHOR("GXDE-OS / charlotte-linux contributors");
 +MODULE_DESCRIPTION("HiSilicon UART V500 serial driver (PIO)");
 +MODULE_LICENSE("GPL v2");
 -- 

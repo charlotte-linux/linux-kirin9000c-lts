@@ -1,14 +1,19 @@
-From 6a326a1fdbb30f2cdfe9de1066f1b75eb7b5ce5b Mon Sep 17 00:00:00 2001
+From ec24bda2c1254198f97e2f3648a6af12a4f733b2 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:43 +0800
+Date: Mon, 21 Dec 2026 16:34:52 +0800
 Subject: [PATCH] thermal: add Kirin 9000C charlotte-tsens driver with OF
  cooling and hwmon
 
+Add on-die 7-channel Tsense thermal driver using FF-A SP 0x8004, exposing
+standard OF thermal zones and hwmon sysfs interfaces.
+
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/thermal/Kconfig           |   7 ++
  drivers/thermal/Makefile          |   1 +
- drivers/thermal/charlotte-tsens.c | 181 ++++++++++++++++++++++++++++++
- 3 files changed, 189 insertions(+)
+ drivers/thermal/charlotte-tsens.c | 184 ++++++++++++++++++++++++++++++
+ 3 files changed, 192 insertions(+)
  create mode 100644 drivers/thermal/charlotte-tsens.c
 
 diff --git a/drivers/thermal/Kconfig b/drivers/thermal/Kconfig
@@ -39,12 +44,15 @@ index d7718978d..4ed49da81 100644
  obj-$(CONFIG_THERMAL_CORE_TESTING)	+= testing/
 diff --git a/drivers/thermal/charlotte-tsens.c b/drivers/thermal/charlotte-tsens.c
 new file mode 100644
-index 000000000..d9a7fd516
+index 000000000..f7c6124bb
 --- /dev/null
 +++ b/drivers/thermal/charlotte-tsens.c
-@@ -0,0 +1,181 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,184 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) Huawei Technologies Co., Ltd. (Tsense register reference)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") on-die Tsense thermal driver.
 + *
 + * Reads per-sensor raw ADC codes via FF-A SP 0x8004 (FID 0xc5009900) and

@@ -98,7 +98,7 @@ RECONFIG=1 make build TRACK=6.18
 
 ## 致谢
 
-- 早期 `0001`–`0012` 基础启动补丁（QHW-100 DTS、UART V500、HUFS UFS、PCIe 框架、CPUFreq、DWC3）参考并基于 [GXDE-OS/linux-mainline-hisi-9000c](https://github.com/GXDE-OS/linux-mainline-hisi-9000c)，补丁头保留原作者署名。
+- 补丁 `0002`、`0010`–`0013`、`0016` 中的早期基础启动代码（QHW-100 DTS、UART V500、HUFS UFS、PCIe 框架、CPUFreq、DWC3）参考并基于 [GXDE-OS/linux-mainline-hisi-9000c](https://github.com/GXDE-OS/linux-mainline-hisi-9000c)（`meixu0` / `cha2333` 等贡献者），已在对应补丁头（`Based-on`）与源码文件头明确标注来源与版权声明。
 - 平台寄存器与驱动接口参考了社区公开的华为 GPL 内核源码（`kernel_huawei_hepburn`、`android_kernel_huawei_allen`）以及 [liuwang97/linux-l410](https://github.com/liuwang97/linux-l410) 的无串口调试思路。
 
 ## 许可证

@@ -1,9 +1,14 @@
-From 4908446e64fe255aeef0f13b9b422562f408780b Mon Sep 17 00:00:00 2001
+From 33a4507d5c7e3a90d3dcce61f34728fe3e68d712 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:44 +0800
+Date: Mon, 21 Dec 2026 16:34:53 +0800
 Subject: [PATCH] usb: dwc3/xhci: add Kirin 9000C USB3 host and no-dma-mask
  quirk
 
+Add hisilicon,dwc3-usb compatible, no-dma-mask quirk, and ExitBootServices
+xHCI DMA quiescing safeguard for Kirin 9000C.
+
+Based-on: GXDE-OS/linux-mainline-hisi-9000c (meixu0 / cha2333 and contributors), patch 0021
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/usb/core/hcd.c            | 14 +++++++--
  drivers/usb/dwc3/core.c           |  5 ++++

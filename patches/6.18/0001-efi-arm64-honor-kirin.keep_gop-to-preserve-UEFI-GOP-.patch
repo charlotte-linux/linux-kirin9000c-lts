@@ -1,8 +1,12 @@
-From aa2bfcb186c5cfeb76b7489748de90734d08d892 Mon Sep 17 00:00:00 2001
+From e1cfe70505eaadd3ab2471643e9746f763125e6e Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:40 +0800
+Date: Mon, 21 Dec 2026 16:34:49 +0800
 Subject: [PATCH] efi/arm64: honor kirin.keep_gop to preserve UEFI GOP scanout
 
+Keep UEFI GOP framebuffer memory and screen_info intact across ExitBootServices
+when kirin.keep_gop=1 is passed on the kernel command line.
+
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/firmware/efi/libstub/fdt.c | 205 +++++++++++++++++++++++++++++
  1 file changed, 205 insertions(+)

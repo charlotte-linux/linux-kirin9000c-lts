@@ -1,18 +1,23 @@
-From f4917535d95920100255b0dc236cb7171db18ee8 Mon Sep 17 00:00:00 2001
+From 2fb9bd9eb98467e20dab0b84a951b037c9de972a Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:40 +0800
+Date: Mon, 21 Dec 2026 16:34:50 +0800
 Subject: [PATCH] firmware/regulator: charlotte: add FF-A 1.0 transport and IP
  power domains
 
+Add direct FF-A transport for the platdrv secure partition (SP 0x8004) and the
+IP power-domain regulator driver with S4 resume restoration.
+
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/firmware/Kconfig                   |   8 +
  drivers/firmware/Makefile                  |   1 +
- drivers/firmware/charlotte-ffa.c           | 168 ++++++++++++
+ drivers/firmware/charlotte-ffa.c           | 171 ++++++++++++
  drivers/regulator/Kconfig                  |   7 +
  drivers/regulator/Makefile                 |   1 +
- drivers/regulator/charlotte-ip-regulator.c | 290 +++++++++++++++++++++
- include/linux/firmware/charlotte-ffa.h     |  61 +++++
- 7 files changed, 536 insertions(+)
+ drivers/regulator/charlotte-ip-regulator.c | 293 +++++++++++++++++++++
+ include/linux/firmware/charlotte-ffa.h     |  64 +++++
+ 7 files changed, 545 insertions(+)
  create mode 100644 drivers/firmware/charlotte-ffa.c
  create mode 100644 drivers/regulator/charlotte-ip-regulator.c
  create mode 100644 include/linux/firmware/charlotte-ffa.h
@@ -50,12 +55,15 @@ index 4ddec2820..6cd807cbd 100644
  obj-y				+= microchip/
 diff --git a/drivers/firmware/charlotte-ffa.c b/drivers/firmware/charlotte-ffa.c
 new file mode 100644
-index 000000000..522f4a4c3
+index 000000000..0f085d24e
 --- /dev/null
 +++ b/drivers/firmware/charlotte-ffa.c
-@@ -0,0 +1,168 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,171 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2016-2023 Huawei Technologies Co., Ltd. (based on vendor FF-A / ip_regulator GPL-2.0 interface)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") direct FF-A transport for the
 + * "platdrv" secure partition (SP 0x8004).
 + *
@@ -252,12 +260,15 @@ index b31013760..e490e2f2e 100644
  ccflags-$(CONFIG_REGULATOR_DEBUG) += -DDEBUG
 diff --git a/drivers/regulator/charlotte-ip-regulator.c b/drivers/regulator/charlotte-ip-regulator.c
 new file mode 100644
-index 000000000..b0245284c
+index 000000000..d0bf65fed
 --- /dev/null
 +++ b/drivers/regulator/charlotte-ip-regulator.c
-@@ -0,0 +1,290 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,293 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2016-2023 Huawei Technologies Co., Ltd. (based on vendor FF-A / ip_regulator GPL-2.0 interface)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") IP power-domain regulator driver.
 + *
 + * Drives the SoC IP power domains (media1_subsys, media2_subsys, vivobus,
@@ -548,12 +559,15 @@ index 000000000..b0245284c
 +MODULE_DESCRIPTION("HiSilicon Kirin 9000C FF-A IP regulator driver");
 diff --git a/include/linux/firmware/charlotte-ffa.h b/include/linux/firmware/charlotte-ffa.h
 new file mode 100644
-index 000000000..3b4035ecb
+index 000000000..6e5b33d64
 --- /dev/null
 +++ b/include/linux/firmware/charlotte-ffa.h
-@@ -0,0 +1,61 @@
-+/* SPDX-License-Identifier: GPL-2.0 */
+@@ -0,0 +1,64 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
 +/*
++ * Copyright (c) 2016-2023 Huawei Technologies Co., Ltd. (based on vendor FF-A / ip_regulator GPL-2.0 interface)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") direct FF-A transport for the
 + * "platdrv" secure partition (SP 0x8004).
 + */

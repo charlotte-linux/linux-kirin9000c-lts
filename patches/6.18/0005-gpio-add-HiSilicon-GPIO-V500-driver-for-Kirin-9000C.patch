@@ -1,13 +1,17 @@
-From 4d14ad1d8fe74f005e455c9bb4cbcee4eea756f8 Mon Sep 17 00:00:00 2001
+From 12b6297522dd48669fb8e97f5375372a71b2819e Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:41 +0800
+Date: Mon, 21 Dec 2026 16:34:50 +0800
 Subject: [PATCH] gpio: add HiSilicon GPIO V500 driver for Kirin 9000C
 
+Add driver for HiSilicon HiV500 GPIO banks on Kirin 9000C.
+
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/gpio/Kconfig       |   9 ++
  drivers/gpio/Makefile      |   1 +
- drivers/gpio/gpio-hiv500.c | 304 +++++++++++++++++++++++++++++++++++++
- 3 files changed, 314 insertions(+)
+ drivers/gpio/gpio-hiv500.c | 307 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 317 insertions(+)
  create mode 100644 drivers/gpio/gpio-hiv500.c
 
 diff --git a/drivers/gpio/Kconfig b/drivers/gpio/Kconfig
@@ -42,12 +46,15 @@ index ec296fa14..55236c17e 100644
  obj-$(CONFIG_GPIO_ZYNQMP_MODEPIN)	+= gpio-zynqmp-modepin.o
 diff --git a/drivers/gpio/gpio-hiv500.c b/drivers/gpio/gpio-hiv500.c
 new file mode 100644
-index 000000000..39b0a429a
+index 000000000..449f9d735
 --- /dev/null
 +++ b/drivers/gpio/gpio-hiv500.c
-@@ -0,0 +1,304 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,307 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2019-2020 Huawei Technologies Co., Ltd. (based on vendor gpio_hiv500 GPL-2.0 driver)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon HiV500 GPIO controller driver for Kirin 9000C ("charlotte").
 + *
 + * Each bank exposes up to 32 lines with masked 16-bit data registers

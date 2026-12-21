@@ -1,17 +1,22 @@
-From 5ce8454c12423fab6451cc3845b04c8a3b7dc701 Mon Sep 17 00:00:00 2001
+From fbc0863db9c2ef623d35ac50568246d7b063c877 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 13:14:14 +0800
+Date: Mon, 21 Dec 2026 16:34:54 +0800
 Subject: [PATCH] drm/hisilicon: add Kirin 9000C DPU DRM/KMS and standalone
  LT9611UX bridge
 
+Add DPU v700 Atomic DRM/KMS driver (hisi-dpu) with shmem offscreen GEM (arm64
+PoC cache maintenance) and standalone LT9611UX MIPI-DSI to HDMI drm_bridge.
+
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/gpu/drm/hisilicon/Kconfig             |    1 +
  drivers/gpu/drm/hisilicon/Makefile            |    1 +
  drivers/gpu/drm/hisilicon/charlotte/Kconfig   |   16 +
  drivers/gpu/drm/hisilicon/charlotte/Makefile  |    2 +
- .../hisilicon/charlotte/charlotte_dpu_drm.c   | 1692 +++++++++++++++++
- .../charlotte/charlotte_lt9611ux_bridge.c     |  486 +++++
- 6 files changed, 2198 insertions(+)
+ .../hisilicon/charlotte/charlotte_dpu_drm.c   | 1695 +++++++++++++++++
+ .../charlotte/charlotte_lt9611ux_bridge.c     |  488 +++++
+ 6 files changed, 2203 insertions(+)
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/Kconfig
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/Makefile
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
@@ -71,12 +76,15 @@ index 000000000..f5373bd0b
 +obj-$(CONFIG_DRM_HISI_CHARLOTTE) += charlotte_lt9611ux_bridge.o charlotte_dpu_drm.o
 diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
 new file mode 100644
-index 000000000..3eb0cb998
+index 000000000..60719d154
 --- /dev/null
 +++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
-@@ -0,0 +1,1692 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,1695 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2020-2023 Huawei Technologies Co., Ltd. (DPU v700 / DKMD register reference)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") DPU v700 Atomic DRM/KMS driver.
 + *
 + * Exposes DRM driver name "hisi-dpu" with DRIVER_MODESET | DRIVER_GEM |
@@ -1769,12 +1777,14 @@ index 000000000..3eb0cb998
 +MODULE_DESCRIPTION("HiSilicon Kirin 9000C DPU v700 Atomic DRM/KMS driver");
 diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
 new file mode 100644
-index 000000000..cc503cdbb
+index 000000000..f4005232e
 --- /dev/null
 +++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
-@@ -0,0 +1,486 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,488 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * Lontium LT9611UX MIPI-DSI to HDMI 2.0 passive handover DRM bridge driver
 + * for HiSilicon Kirin 9000C ("charlotte") boards (e.g. QingYun W515x).
 + *

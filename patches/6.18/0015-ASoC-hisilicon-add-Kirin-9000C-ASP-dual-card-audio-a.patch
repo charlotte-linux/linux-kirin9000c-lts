@@ -1,16 +1,21 @@
-From f7c512cec41d52bd33a6909751e2aeade11e6375 Mon Sep 17 00:00:00 2001
+From de3333f9851b607cfd1e8a039046c5e78aa25a0b Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 13:14:14 +0800
+Date: Mon, 21 Dec 2026 16:34:54 +0800
 Subject: [PATCH] ASoC: hisilicon: add Kirin 9000C ASP dual-card audio and
  HWCXEXT codec
 
+Add ASP DMAC/AXI2TDM platform driver, standard dual-card ALSA machine driver
+(charlotte-analog / charlotte-hdmi), and CX11880 / SN6140 codec driver.
+
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  sound/soc/hisilicon/Kconfig             |   21 +
  sound/soc/hisilicon/Makefile            |    3 +
- sound/soc/hisilicon/charlotte-asp.c     | 1077 +++++++++++++++++++++++
- sound/soc/hisilicon/charlotte-machine.c |  242 +++++
- sound/soc/hisilicon/hwcxext-codec-v1.c  |  835 ++++++++++++++++++
- 5 files changed, 2178 insertions(+)
+ sound/soc/hisilicon/charlotte-asp.c     | 1080 +++++++++++++++++++++++
+ sound/soc/hisilicon/charlotte-machine.c |  245 +++++
+ sound/soc/hisilicon/hwcxext-codec-v1.c  |  838 ++++++++++++++++++
+ 5 files changed, 2187 insertions(+)
  create mode 100644 sound/soc/hisilicon/charlotte-asp.c
  create mode 100644 sound/soc/hisilicon/charlotte-machine.c
  create mode 100644 sound/soc/hisilicon/hwcxext-codec-v1.c
@@ -57,12 +62,15 @@ index 02e766378..94fa8549b 100644
 +obj-$(CONFIG_SND_SOC_CHARLOTTE_MACHINE) += charlotte-machine.o
 diff --git a/sound/soc/hisilicon/charlotte-asp.c b/sound/soc/hisilicon/charlotte-asp.c
 new file mode 100644
-index 000000000..f8cb8a874
+index 000000000..7e42cc9c2
 --- /dev/null
 +++ b/sound/soc/hisilicon/charlotte-asp.c
-@@ -0,0 +1,1077 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,1080 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2015-2020 Huawei Technologies Co., Ltd. (based on vendor asp_cfg/asp_dma/analog_less_machine GPL-2.0 drivers)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") ASP DMAC + AXI2TDM + Codecless platform
 + * and CPU DAI driver for W515x onboard audio (Analog INTF2 + HDMI INTF3).
 + *
@@ -1140,12 +1148,15 @@ index 000000000..f8cb8a874
 +MODULE_DESCRIPTION("HiSilicon Kirin 9000C ASP DMAC + AXI2TDM ASoC driver");
 diff --git a/sound/soc/hisilicon/charlotte-machine.c b/sound/soc/hisilicon/charlotte-machine.c
 new file mode 100644
-index 000000000..bbcb22a8f
+index 000000000..cd1a2a923
 --- /dev/null
 +++ b/sound/soc/hisilicon/charlotte-machine.c
-@@ -0,0 +1,242 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,245 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2015-2020 Huawei Technologies Co., Ltd. (based on vendor asp_cfg/asp_dma/analog_less_machine GPL-2.0 drivers)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") ASoC machine driver for W515x.
 + *
 + * Exposes two standard ALSA sound cards so upstream PipeWire / PulseAudio
@@ -1388,12 +1399,15 @@ index 000000000..bbcb22a8f
 +MODULE_DESCRIPTION("HiSilicon Kirin 9000C W515x standard ASoC machine driver");
 diff --git a/sound/soc/hisilicon/hwcxext-codec-v1.c b/sound/soc/hisilicon/hwcxext-codec-v1.c
 new file mode 100644
-index 000000000..c2ee6003f
+index 000000000..12685ea96
 --- /dev/null
 +++ b/sound/soc/hisilicon/hwcxext-codec-v1.c
-@@ -0,0 +1,835 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,838 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2022 Huawei Technologies Co., Ltd. (based on vendor hwcxext_codec GPL-2.0 driver)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * Conexant/Synaptics CX11880 / SN6140 (Vendor ID 0x14f11f87) I2C audio codec
 + * driver for HUAWEI QingYun W515x-B016 (Kirin 9000C).
 + *

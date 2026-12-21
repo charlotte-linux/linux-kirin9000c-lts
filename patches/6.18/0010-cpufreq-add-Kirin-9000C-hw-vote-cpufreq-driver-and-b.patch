@@ -1,15 +1,21 @@
-From bb60acf43d2fa710af22685a086cee60d3b4d73d Mon Sep 17 00:00:00 2001
+From 5df121f6329b11451efe356a08afa51d6990a09c Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:43 +0800
+Date: Mon, 21 Dec 2026 16:34:52 +0800
 Subject: [PATCH] cpufreq: add Kirin 9000C hw-vote cpufreq driver and block
  cpufreq-dt conflict
 
+Add 3-cluster hw_vote CPUFreq driver with Energy Model support and add
+hisilicon,charlotte to the cpufreq-dt platform blocklist.
+
+Based-on: GXDE-OS/linux-mainline-hisi-9000c (meixu0 / cha2333 and contributors), patch 0017
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/cpufreq/Kconfig.arm          |  12 +
  drivers/cpufreq/Makefile             |   1 +
- drivers/cpufreq/charlotte-cpufreq.c  | 408 +++++++++++++++++++++++++++
+ drivers/cpufreq/charlotte-cpufreq.c  | 412 +++++++++++++++++++++++++++
  drivers/cpufreq/cpufreq-dt-platdev.c |   2 +
- 4 files changed, 423 insertions(+)
+ 4 files changed, 427 insertions(+)
  create mode 100644 drivers/cpufreq/charlotte-cpufreq.c
 
 diff --git a/drivers/cpufreq/Kconfig.arm b/drivers/cpufreq/Kconfig.arm
@@ -49,12 +55,16 @@ index 681d687b5..4bb7ea5d5 100644
  obj-$(CONFIG_ARM_HIGHBANK_CPUFREQ)	+= highbank-cpufreq.o
 diff --git a/drivers/cpufreq/charlotte-cpufreq.c b/drivers/cpufreq/charlotte-cpufreq.c
 new file mode 100644
-index 000000000..3d6cd5113
+index 000000000..9c62d41bc
 --- /dev/null
 +++ b/drivers/cpufreq/charlotte-cpufreq.c
-@@ -0,0 +1,408 @@
+@@ -0,0 +1,412 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) Huawei Technologies Co., Ltd. (hw_vote register reference)
++ * Copyright (c) 2025-2026 GXDE-OS/linux-mainline-hisi-9000c contributors
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") cpufreq driver.
 + *
 + * The CPU clusters do not expose a mainline clock provider.  Instead the

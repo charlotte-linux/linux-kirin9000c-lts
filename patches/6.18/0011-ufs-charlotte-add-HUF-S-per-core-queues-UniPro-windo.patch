@@ -1,17 +1,23 @@
-From 146cac785d527ab6d98bc33a8f1e865fbea0ee29 Mon Sep 17 00:00:00 2001
+From 4ee2289ce0047e8cc4a5e8c5cd5ca71f670fc6c8 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:43 +0800
+Date: Mon, 21 Dec 2026 16:34:53 +0800
 Subject: [PATCH] ufs: charlotte: add HUF S per-core queues, UniPro window, and
  S4 restore
 
+Add HUF-S per-core queue support, private UniPro window HS-G4 negotiation,
+fast failure for unsupported peer DME commands, and S4 hibernation restore.
+
+Based-on: GXDE-OS/linux-mainline-hisi-9000c (meixu0 / cha2333 and contributors), patches 0004-0006
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/ufs/core/ufshcd.c        | 266 ++++++++-
  drivers/ufs/host/Kconfig         |  11 +
  drivers/ufs/host/Makefile        |   1 +
- drivers/ufs/host/ufs-charlotte.c | 976 +++++++++++++++++++++++++++++++
+ drivers/ufs/host/ufs-charlotte.c | 980 +++++++++++++++++++++++++++++++
  include/ufs/ufshcd.h             |  16 +
  include/ufs/ufshci.h             |   6 +
- 6 files changed, 1254 insertions(+), 22 deletions(-)
+ 6 files changed, 1258 insertions(+), 22 deletions(-)
  create mode 100644 drivers/ufs/host/ufs-charlotte.c
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
@@ -495,12 +501,16 @@ index 2f97feb5d..852475f69 100644
  obj-$(CONFIG_SCSI_UFS_ROCKCHIP) += ufs-rockchip.o
 diff --git a/drivers/ufs/host/ufs-charlotte.c b/drivers/ufs/host/ufs-charlotte.c
 new file mode 100644
-index 000000000..74f6a4fdd
+index 000000000..6395453d4
 --- /dev/null
 +++ b/drivers/ufs/host/ufs-charlotte.c
-@@ -0,0 +1,976 @@
+@@ -0,0 +1,980 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2019-2020 Huawei Technologies Co., Ltd. (based on vendor hufs/ufs_scorpio GPL-2.0 driver)
++ * Copyright (c) 2025-2026 GXDE-OS/linux-mainline-hisi-9000c contributors
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") HUF S UFS bring-up.
 + *
 + * The HUF S controller exposes the UniPro/MPHY attribute space as a plain

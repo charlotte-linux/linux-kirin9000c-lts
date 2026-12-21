@@ -1,13 +1,17 @@
-From 7af17ab71b1c234a91d4d016ea801716e0955eb4 Mon Sep 17 00:00:00 2001
+From 381d7ca40967ed8ebc3df292634d424f83fb01c4 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:41 +0800
+Date: Mon, 21 Dec 2026 16:34:50 +0800
 Subject: [PATCH] clk: hisilicon: add Kirin 9000C (charlotte) clock controller
 
+Add CRGPERI/SCTRL clock controller and FF-A clock service helper for Kirin 9000C.
+
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/clk/hisilicon/Kconfig         |   7 +
  drivers/clk/hisilicon/Makefile        |   1 +
- drivers/clk/hisilicon/clk-charlotte.c | 205 ++++++++++++++++++++++++++
- 3 files changed, 213 insertions(+)
+ drivers/clk/hisilicon/clk-charlotte.c | 208 ++++++++++++++++++++++++++
+ 3 files changed, 216 insertions(+)
  create mode 100644 drivers/clk/hisilicon/clk-charlotte.c
 
 diff --git a/drivers/clk/hisilicon/Kconfig b/drivers/clk/hisilicon/Kconfig
@@ -37,12 +41,15 @@ index 2978e56cb..0c99a9bf9 100644
  obj-$(CONFIG_STUB_CLK_HI3660)	+= clk-hi3660-stub.o
 diff --git a/drivers/clk/hisilicon/clk-charlotte.c b/drivers/clk/hisilicon/clk-charlotte.c
 new file mode 100644
-index 000000000..e2dd58586
+index 000000000..3607009ff
 --- /dev/null
 +++ b/drivers/clk/hisilicon/clk-charlotte.c
-@@ -0,0 +1,205 @@
-+// SPDX-License-Identifier: GPL-2.0
+@@ -0,0 +1,208 @@
++// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2017-2020 Huawei Technologies Co., Ltd. (CRGPERI/SCTRL register reference)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") peripheral CRG clock driver +
 + * FF-A clock service helper.
 + *

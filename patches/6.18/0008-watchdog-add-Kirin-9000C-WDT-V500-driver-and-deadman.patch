@@ -1,13 +1,18 @@
-From 5115287c7af5180c6b13dca5bf54391b06feeee5 Mon Sep 17 00:00:00 2001
+From 8d62a40181ae88b747400c7b320dd49351689848 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
-Date: Mon, 21 Dec 2026 12:17:42 +0800
+Date: Mon, 21 Dec 2026 16:34:52 +0800
 Subject: [PATCH] watchdog: add Kirin 9000C WDT V500 driver and deadman timer
 
+Add standard /dev/watchdog0 support for HiSilicon WDT V500 along with optional
+headless bring-up deadman and soft_reboot safeguards.
+
+Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
+Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
  drivers/watchdog/Kconfig             |  11 +
  drivers/watchdog/Makefile            |   2 +
- drivers/watchdog/charlotte-deadman.c | 514 +++++++++++++++++++++++++++
- 3 files changed, 527 insertions(+)
+ drivers/watchdog/charlotte-deadman.c | 517 +++++++++++++++++++++++++++
+ 3 files changed, 530 insertions(+)
  create mode 100644 drivers/watchdog/charlotte-deadman.c
 
 diff --git a/drivers/watchdog/Kconfig b/drivers/watchdog/Kconfig
@@ -42,12 +47,15 @@ index b680e4d3c..6184f79c9 100644
 +obj-$(CONFIG_CHARLOTTE_DEADMAN) += charlotte-deadman.o
 diff --git a/drivers/watchdog/charlotte-deadman.c b/drivers/watchdog/charlotte-deadman.c
 new file mode 100644
-index 000000000..71124928b
+index 000000000..360ac6263
 --- /dev/null
 +++ b/drivers/watchdog/charlotte-deadman.c
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,517 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
++ * Copyright (c) 2012-2020 Huawei Technologies Co., Ltd. (based on vendor wdt_v500 GPL-2.0 driver)
++ * Copyright (c) 2026 charlotte-linux contributors
++ *
 + * HiSilicon Kirin 9000C ("charlotte") WDT V500 deadman watchdog driver.
 + *
 + * Provides a headless-safe hardware reset fallback during early bring-up when
