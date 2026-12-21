@@ -20,7 +20,7 @@ JOBS        ?= $(shell nproc)
 
 export TRACK KERNEL_VER DTB BOOT_DIR TARBALL_DIR BUILD_ROOT SRC_DIR OBJ_DIR OUT_DIR JOBS
 
-.PHONY: help check-deps fetch prepare build install clean
+.PHONY: help check-deps fetch prepare build install packages clean
 
 help:
 	@echo "linux-kirin9000c-lts — Pure Linux LTS Kernel Engineering Tree"
@@ -32,6 +32,7 @@ help:
 	@echo "  make build        [DTB=...]             Merge configs and build Image, DTBs, modules"
 	@echo "  sudo make install [BOOT_DIR=/boot]      Install kernel, DTB, modules, and initramfs"
 	@echo "                    [UPDATE_GRUB=1]       (optional: also regenerate GRUB config)"
+	@echo "  make packages     [HVGR_KO=path]        Build RPM, DEB, and Arch Linux packages into dist/"
 	@echo "  make clean        [TRACK=6.18]          Remove build object & output dirs for TRACK"
 	@echo ""
 	@echo "For serial-free one-shot test booting on dual-boot machines, see:"
@@ -53,6 +54,9 @@ build:
 
 install:
 	@./scripts/install-kernel.sh "$(TRACK)" "$(SRC_DIR)" "$(OBJ_DIR)" "$(OUT_DIR)"
+
+packages:
+	@OUT_DIR="$(OUT_DIR)" ./packaging/build-packages.sh
 
 clean:
 	rm -rf "$(OBJ_DIR)" "$(OUT_DIR)"

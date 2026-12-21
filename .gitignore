@@ -1,6 +1,7 @@
 # Out-of-tree kernel source & build artifacts (never commit)
 build/
 out/
+dist/
 work/
 tarballs/
 

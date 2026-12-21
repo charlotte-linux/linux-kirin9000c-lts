@@ -24,13 +24,29 @@
 ## 仓库结构
 
 ```text
+.github/       GitHub Actions 自动构建 RPM / DEB / Arch 安装包（内含 BTF 匹配的 hvgr_kmd.ko）
 configs/       按阶段拆分的 Kconfig 片段（00-base ~ 40-arch-desktop）
+packaging/     跨发行版打包脚本（RPM / DEB / Arch）与 GRUB devicetree 生成钩子
 patches/6.18/  基于上游 v6.18.68 的按子系统归并补丁栈（0001–0016，详见 SERIES.md）
-scripts/       依赖检查、源码下载、打补丁与 out-of-tree 编译脚本
+scripts/       依赖检查、源码下载、打补丁、编译与安装脚本
 docs/          硬件测绘记录、Maleoon 910 ABI 笔记与适配日志
 ```
 
 内核源码解压与编译输出默认放在 `build/`、`out/` 及上级 `../tarballs/`，均已忽略不进入 Git 历史。
+
+## 直接安装预编译包（GitHub Releases）
+
+仓库已接入 GitHub Actions（原生 ARM64 Runner `ubuntu-24.04-arm`），在推送 `v*` 标签或手动触发 workflow 时自动构建内核并同步编译 BTF 匹配的 `hvgr_kmd.ko`，打包为三套发行版安装包（不含闭源固件 `jmcp_riscv_cf.bin`，均自带 `/etc/grub.d/42_kirin9000c_lts` 自动生成含 `devicetree` 的 GRUB 项）：
+
+- **Fedora / RHEL**：`sudo dnf install --nogpgcheck linux-kirin9000c-lts-*.aarch64.rpm`
+- **Debian / Ubuntu / Kylin**：`sudo apt install ./linux-kirin9000c-lts_*_arm64.deb`
+- **Arch Linux ARM**：`sudo pacman -U linux-kirin9000c-lts-*-aarch64.pkg.tar.zst`
+
+本地编译完成后也可以一键打包全部三种格式到 `dist/`：
+
+```bash
+make packages HVGR_KO=../kirin9000c-hvgr-dkms/hvgr_kmd.ko
+```
 
 ## 编译方式
 

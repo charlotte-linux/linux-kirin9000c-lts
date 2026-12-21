@@ -1,0 +1,128 @@
+#!/bin/sh
+# GRUB mkconfig script for linux-kirin9000c-lts (HiSilicon Kirin 9000C)
+# Emits boot entries with explicit `devicetree` and required Kirin 9000C
+# kernel parameters across Fedora, Debian/Ubuntu/Kylin, and Arch Linux.
+#
+# Optional overrides in /etc/default/kirin9000c-lts:
+#   KIRIN_DTB="charlotte-w515x.dtb"
+#   KIRIN_EXTRA_CMDLINE=""
+set -eu
+
+[ -r /etc/default/kirin9000c-lts ] && . /etc/default/kirin9000c-lts
+
+KIRIN_DTB="${KIRIN_DTB:-charlotte-w515x.dtb}"
+KIRIN_EXTRA_CMDLINE="${KIRIN_EXTRA_CMDLINE:-}"
+
+ROOT_UUID="$(findmnt -no UUID / 2>/dev/null || true)"
+ROOT_FSTYPE="$(findmnt -no FSTYPE / 2>/dev/null || true)"
+[ -n "$ROOT_UUID" ] || exit 0
+
+BOOT_TARGET="$(findmnt -no TARGET -T /boot 2>/dev/null || echo /)"
+BOOT_UUID="$(findmnt -no UUID -T /boot 2>/dev/null || echo "$ROOT_UUID")"
+if [ "$BOOT_TARGET" = "/boot" ]; then
+    BOOT_PREFIX=""
+else
+    BOOT_PREFIX="/boot"
+fi
+
+# Detect optional Btrfs subvolume and rootflags
+ROOTFLAGS=""
+if [ "$ROOT_FSTYPE" = "btrfs" ]; then
+    ROOT_OPTS="$(findmnt -no OPTIONS / 2>/dev/null || true)"
+    SUBVOL="$(printf '%s\n' "$ROOT_OPTS" | tr ',' '\n' | sed -n 's/^subvol=//p' | head -n 1)"
+    if [ -n "$SUBVOL" ] && [ "$SUBVOL" != "/" ]; then
+        ROOTFLAGS="rootflags=subvol=${SUBVOL},compress=zstd:1,discard=async,space_cache=v2"
+    else
+        ROOTFLAGS="rootflags=compress=zstd:1,discard=async,space_cache=v2"
+    fi
+fi
+
+# Detect swap partition UUID for S4 hibernation
+RESUME_ARG=""
+SWAP_DEV="$(swapon --noheadings --raw --show=NAME,TYPE 2>/dev/null | awk '$2=="partition"{print $1; exit}' || true)"
+if [ -n "$SWAP_DEV" ]; then
+    SWAP_UUID="$(blkid -s UUID -o value "$SWAP_DEV" 2>/dev/null || true)"
+    [ -n "$SWAP_UUID" ] && RESUME_ARG="resume=UUID=${SWAP_UUID}"
+fi
+
+# Preserve SELinux compatibility on Fedora/RHEL if enforcing is configured
+SELINUX_ARG=""
+if [ -r /etc/selinux/config ] && grep -qE '^SELINUX=enforcing' /etc/selinux/config; then
+    SELINUX_ARG="enforcing=0"
+fi
+
+OS_NAME="Linux"
+if [ -r /etc/os-release ]; then
+    OS_NAME="$(. /etc/os-release && printf '%s' "${PRETTY_NAME:-Linux}")"
+fi
+
+emit_entry() {
+    title="$1"
+    id="$2"
+    kpath="$3"
+    dpath="$4"
+    ipath="$5"
+
+    cat <<EOF
+menuentry '${title}' --unrestricted --class gnu-linux --class gnu --class os \$menuentry_id_option '${id}' {
+    insmod fdt
+    insmod gzio
+    insmod zstd
+    insmod part_gpt
+    insmod btrfs
+    insmod ext2
+    search --no-floppy --fs-uuid --set=root ${BOOT_UUID}
+    linux ${kpath} root=UUID=${ROOT_UUID} ${ROOTFLAGS} ${RESUME_ARG} ro kirin.keep_gop=1 console=tty0 quiet splash arm64.nopauth arm64.nobti arm64.nompam preempt=full pcie_aspm=off pcie_port_pm=off pstore.backend=ramoops ${SELINUX_ARG} ${KIRIN_EXTRA_CMDLINE}
+    devicetree ${dpath}
+EOF
+    if [ -n "$ipath" ]; then
+        echo "    initrd ${ipath}"
+    fi
+    echo "}"
+}
+
+# 1. Standard versioned kernels (RPM / DEB): /boot/vmlinuz-*-kirin9000c-lts
+for vml in /boot/vmlinuz-*-kirin9000c-lts; do
+    [ -f "$vml" ] || continue
+    krel="${vml#/boot/vmlinuz-}"
+    dtb=""
+    for cand in \
+        "/boot/dtb-${krel}/hisilicon/${KIRIN_DTB}" \
+        "/boot/dtb-${krel}"; do
+        if [ -f "$cand" ]; then
+            dtb="$cand"
+            break
+        fi
+    done
+    [ -n "$dtb" ] || continue
+
+    initrd=""
+    for cand in \
+        "/boot/initramfs-${krel}.img" \
+        "/boot/initrd.img-${krel}"; do
+        if [ -f "$cand" ]; then
+            initrd="$cand"
+            break
+        fi
+    done
+
+    emit_entry \
+        "${OS_NAME} (Kirin 9000C ${krel})" \
+        "kirin9000c-${krel}" \
+        "${BOOT_PREFIX}${vml#/boot}" \
+        "${BOOT_PREFIX}${dtb#/boot}" \
+        "${initrd:+${BOOT_PREFIX}${initrd#/boot}}"
+done
+
+# 2. Arch Linux kernel layout: /boot/vmlinuz-linux-kirin9000c-lts
+if [ -f /boot/vmlinuz-linux-kirin9000c-lts ] && \
+   [ -f "/boot/dtbs/linux-kirin9000c-lts/hisilicon/${KIRIN_DTB}" ]; then
+    initrd=""
+    [ -f /boot/initramfs-linux-kirin9000c-lts.img ] && initrd="${BOOT_PREFIX}/initramfs-linux-kirin9000c-lts.img"
+    emit_entry \
+        "${OS_NAME} (linux-kirin9000c-lts)" \
+        "kirin9000c-arch-lts" \
+        "${BOOT_PREFIX}/vmlinuz-linux-kirin9000c-lts" \
+        "${BOOT_PREFIX}/dtbs/linux-kirin9000c-lts/hisilicon/${KIRIN_DTB}" \
+        "$initrd"
+fi

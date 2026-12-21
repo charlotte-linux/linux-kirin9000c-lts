@@ -1,0 +1,139 @@
+name: Build Kernel Packages (RPM / DEB / Arch)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      pkg_release:
+        description: 'Package release number (e.g. 1)'
+        required: false
+        default: '1'
+        type: string
+      hvgr_ref:
+        description: 'Git ref of charlotte-linux/kirin9000c-hvgr-dkms'
+        required: false
+        default: 'main'
+        type: string
+      create_release:
+        description: 'Also publish a GitHub Release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-packages:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout linux-kirin9000c-lts
+        uses: actions/checkout@v4
+        with:
+          path: linux-kirin9000c-lts
+
+      - name: Checkout kirin9000c-hvgr-dkms
+        uses: actions/checkout@v4
+        with:
+          repository: charlotte-linux/kirin9000c-hvgr-dkms
+          ref: ${{ inputs.hvgr_ref || 'main' }}
+          path: kirin9000c-hvgr-dkms
+
+      - name: Install build & packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential bc flex bison device-tree-compiler dwarves \
+            libelf-dev libssl-dev curl xz-utils zstd rpm dpkg-dev python3
+
+      - name: Determine kernel version and package release
+        id: meta
+        run: |
+          KVER="$(awk -F':=|\\?=' '/^KERNEL_6_18_VER/ {gsub(/[[:space:]]/, "", $2); print $2; exit}' linux-kirin9000c-lts/Makefile)"
+          REL="${{ inputs.pkg_release || '1' }}"
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-([0-9]+)$ ]]; then
+            REL="${BASH_REMATCH[1]}"
+          fi
+          HVGR_SHA="$(git -C kirin9000c-hvgr-dkms rev-parse --short HEAD)"
+          echo "kver=${KVER}" >> "$GITHUB_OUTPUT"
+          echo "pkg_release=${REL}" >> "$GITHUB_OUTPUT"
+          echo "hvgr_sha=${HVGR_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Kernel=${KVER} Release=${REL} HVGR=${HVGR_SHA}"
+
+      - name: Cache upstream kernel tarball
+        uses: actions/cache@v4
+        with:
+          path: tarballs/linux-${{ steps.meta.outputs.kver }}.tar.xz
+          key: kernel-tarball-${{ steps.meta.outputs.kver }}
+
+      - name: Check dependencies & prepare patched kernel tree
+        run: |
+          make -C linux-kirin9000c-lts check-deps
+          make -C linux-kirin9000c-lts prepare TRACK=6.18 TARBALL_DIR="${PWD}/tarballs"
+
+      - name: Build Linux 6.18 LTS kernel, DTBs, and in-tree modules
+        run: |
+          make -C linux-kirin9000c-lts build TRACK=6.18
+
+      - name: Build BTF-matched Maleoon 910 GPU module (hvgr_kmd.ko)
+        run: |
+          make -C kirin9000c-hvgr-dkms \
+            KDIR="${PWD}/linux-kirin9000c-lts/build/obj-6.18" \
+            all
+          readelf -S kirin9000c-hvgr-dkms/hvgr_kmd.ko | grep -E '\.BTF'
+
+      - name: Build RPM, DEB, and Arch Linux ARM packages
+        run: |
+          OUT_DIR="${PWD}/linux-kirin9000c-lts/out/6.18" \
+          HVGR_KO="${PWD}/kirin9000c-hvgr-dkms/hvgr_kmd.ko" \
+          PKG_RELEASE="${{ steps.meta.outputs.pkg_release }}" \
+          DIST_DIR="${PWD}/dist" \
+          ./linux-kirin9000c-lts/packaging/build-packages.sh
+
+      - name: Verify generated packages
+        run: |
+          set -euo pipefail
+          echo "=== SHA256SUMS ==="
+          cat dist/SHA256SUMS.txt
+          echo "=== Verify RPM ==="
+          rpm -qip dist/linux-kirin9000c-lts-*.aarch64.rpm
+          rpm -qlp dist/linux-kirin9000c-lts-*.aarch64.rpm | grep -E 'vmlinuz|charlotte-w515x\.dtb|hvgr_kmd\.ko|42_kirin9000c_lts'
+          echo "=== Verify DEB ==="
+          dpkg-deb -I dist/linux-kirin9000c-lts_*_arm64.deb
+          dpkg-deb -c dist/linux-kirin9000c-lts_*_arm64.deb | grep -E 'vmlinuz|charlotte-w515x\.dtb|hvgr_kmd\.ko|42_kirin9000c_lts'
+          echo "=== Verify Arch (.pkg.tar.zst) ==="
+          tar --zstd -tf dist/linux-kirin9000c-lts-*-aarch64.pkg.tar.zst | sed -n '1,5p'
+          tar --zstd -tf dist/linux-kirin9000c-lts-*-aarch64.pkg.tar.zst | grep -E 'vmlinuz|pkgbase|charlotte-w515x\.dtb|hvgr_kmd\.ko|42_kirin9000c_lts|preset'
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-kirin9000c-lts-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}
+          path: dist/*
+          retention-days: 30
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}-{1}', steps.meta.outputs.kver, steps.meta.outputs.pkg_release) }}
+          name: "linux-kirin9000c-lts ${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}"
+          body: |
+            Mainline Linux `${{ steps.meta.outputs.kver }}-kirin9000c-lts` packages for HiSilicon Kirin 9000C (`charlotte`), bundled with BTF-matched Maleoon 910 GPU module `hvgr_kmd.ko` (`kirin9000c-hvgr-dkms@${{ steps.meta.outputs.hvgr_sha }}`).
+
+            ### Packages
+            - **Fedora / RHEL (RPM)**: `linux-kirin9000c-lts-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}.aarch64.rpm`
+            - **Debian / Ubuntu / Kylin (DEB)**: `linux-kirin9000c-lts_${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}_arm64.deb`
+            - **Arch Linux ARM**: `linux-kirin9000c-lts-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}-aarch64.pkg.tar.zst`
+
+            ### Notes
+            - Packages contain only GPL-2.0 kernel binaries, DTBs, `hvgr_kmd.ko`, and `/etc/grub.d/42_kirin9000c_lts` (no proprietary firmware).
+            - For Maleoon 910 GPU acceleration, extract `jmcp_riscv_cf.bin` from your factory system partition to `/lib/firmware/jmcp_riscv_cf.bin` and install [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat).
+            - After installation, regenerate GRUB (`update-grub` / `grub2-mkconfig` / `grub-mkconfig`) or use [kirin9000c-boot-harness](https://github.com/charlotte-linux/kirin9000c-boot-harness) on dual-boot machines.
+          files: |
+            dist/*.rpm
+            dist/*.deb
+            dist/*.pkg.tar.zst
+            dist/SHA256SUMS.txt
