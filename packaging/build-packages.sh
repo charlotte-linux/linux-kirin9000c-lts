@@ -139,6 +139,7 @@ if [ "\$1" -eq 0 ]; then
 fi
 
 %files
+%defattr(-,root,root,-)
 /boot/vmlinuz-${KREL}
 /boot/config-${KREL}
 /boot/System.map-${KREL}

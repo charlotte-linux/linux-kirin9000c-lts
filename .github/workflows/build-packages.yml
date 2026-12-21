@@ -46,7 +46,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             build-essential bc flex bison device-tree-compiler dwarves \
-            libelf-dev libssl-dev curl xz-utils zstd rpm dpkg-dev python3
+            libelf-dev libssl-dev curl xz-utils zstd rpm dpkg-dev python3 \
+            cpio rsync kmod
 
       - name: Determine kernel version and package release
         id: meta

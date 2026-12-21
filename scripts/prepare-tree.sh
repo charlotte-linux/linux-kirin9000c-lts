@@ -28,10 +28,15 @@ else
     tar -xf "$TARBALL" -C "$(dirname "$SRC_DIR")"
     echo "[prepare] Initializing local git baseline in $SRC_DIR ..."
     git -C "$SRC_DIR" init -q -b work
+    git -C "$SRC_DIR" config user.name "charlotte-build"
+    git -C "$SRC_DIR" config user.email "build@charlotte-linux.local"
     git -C "$SRC_DIR" add -A
     git -C "$SRC_DIR" commit -q -m "Import upstream Linux v${VER}"
     git -C "$SRC_DIR" tag -f baseline
 fi
+
+git -C "$SRC_DIR" config user.name "charlotte-build"
+git -C "$SRC_DIR" config user.email "build@charlotte-linux.local"
 
 shopt -s nullglob
 patches=("${PATCH_DIR}"/[0-9][0-9][0-9][0-9]-*.patch)
