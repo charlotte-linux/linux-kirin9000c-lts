@@ -118,6 +118,12 @@ CONFIG_USB_SERIAL_CH341=m
 CONFIG_USB_SERIAL_FTDI_SIO=m
 CONFIG_USB_SERIAL_PL2303=m
 
+# --- KVM / Virtualization Host Acceleration (pure =m) ---
+CONFIG_VHOST_NET=m
+CONFIG_VSOCKETS=m
+CONFIG_VIRTIO_VSOCKETS=m
+CONFIG_VHOST_VSOCK=m
+
 # --- Power Management Debug (enables /sys/power/pm_test dry-runs) ---
 CONFIG_PM_DEBUG=y
 CONFIG_PM_SLEEP_DEBUG=y
