@@ -68,6 +68,8 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0061` | `watchdog: charlotte-deadman: register standard Linux /dev/watchdog0 device` | Local (Phase 5/Std) |
 | `0062` | `ASoC: hisilicon: charlotte-asp: track DMAC errors in diag and quiet probe noise` | Local (Phase 5/Std) |
 | `0063` | `thermal/dts: charlotte: expose tsens hwmon sysfs and relax idle polling to 2s` | Local (Phase 5/Std) |
+| `0064` | `drm/charlotte: decouple render-node offscreen GEM from CMA using shmem and add debugfs` | Local (Phase 5/DRM) |
+| `0065` | `drm/charlotte: split LT9611UX into standalone drm_bridge with HPD polling` | Local (Phase 5/DRM) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)

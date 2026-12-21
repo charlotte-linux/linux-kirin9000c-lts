@@ -1,0 +1,1132 @@
+From 4a87cad5e9a39d9ff5700bbb641d797b3ad3665d Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:27:49 +0800
+Subject: [PATCH 65/65] drm/charlotte: split LT9611UX into standalone
+ drm_bridge with HPD polling
+
+---
+ drivers/gpu/drm/hisilicon/charlotte/Kconfig   |   3 +
+ drivers/gpu/drm/hisilicon/charlotte/Makefile  |   2 +-
+ .../hisilicon/charlotte/charlotte_dpu_drm.c   | 432 +++++-----------
+ .../charlotte/charlotte_lt9611ux_bridge.c     | 486 ++++++++++++++++++
+ 4 files changed, 609 insertions(+), 314 deletions(-)
+ create mode 100644 drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
+
+diff --git a/drivers/gpu/drm/hisilicon/charlotte/Kconfig b/drivers/gpu/drm/hisilicon/charlotte/Kconfig
+index e69cda0d8..907075e04 100644
+--- a/drivers/gpu/drm/hisilicon/charlotte/Kconfig
++++ b/drivers/gpu/drm/hisilicon/charlotte/Kconfig
+@@ -3,6 +3,9 @@ config DRM_HISI_CHARLOTTE
+ 	tristate "HiSilicon Kirin 9000C DPU v700 DRM/KMS support"
+ 	depends on DRM && ARM64 && OF
+ 	select DRM_KMS_HELPER
++	select DRM_BRIDGE
++	select DRM_BRIDGE_CONNECTOR
++	select DRM_DISPLAY_HELPER
+ 	select DRM_GEM_DMA_HELPER
+ 	select DRM_GEM_SHMEM_HELPER
+ 	select DRM_CLIENT_SELECTION
+diff --git a/drivers/gpu/drm/hisilicon/charlotte/Makefile b/drivers/gpu/drm/hisilicon/charlotte/Makefile
+index 55c7af902..f5373bd0b 100644
+--- a/drivers/gpu/drm/hisilicon/charlotte/Makefile
++++ b/drivers/gpu/drm/hisilicon/charlotte/Makefile
+@@ -1,2 +1,2 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+-obj-$(CONFIG_DRM_HISI_CHARLOTTE) += charlotte_dpu_drm.o
++obj-$(CONFIG_DRM_HISI_CHARLOTTE) += charlotte_lt9611ux_bridge.o charlotte_dpu_drm.o
+diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+index 96d34f3bd..f6aeb0e90 100644
+--- a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
++++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+@@ -23,7 +23,6 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/errno.h>
+ #include <linux/firmware/charlotte-ffa.h>
+-#include <linux/i2c.h>
+ #include <linux/interrupt.h>
+ #include <linux/io.h>
+ #include <linux/ktime.h>
+@@ -41,6 +40,8 @@
+ #include <drm/clients/drm_client_setup.h>
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_atomic_helper.h>
++#include <drm/drm_bridge.h>
++#include <drm/drm_bridge_connector.h>
+ #include <drm/drm_connector.h>
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_crtc_helper.h>
+@@ -257,15 +258,13 @@ struct charlotte_dpu {
+ 	bool vblank_enabled;
+ 	bool blitted_on_vsync;
+ 
+-	struct mutex bridge_lock;
+-	bool hdmi_blanked;
+-	bool hdmi_was_blanked_on_suspend;
+-	u8 lt9611ux_tx_saved;
+-
+ 	struct drm_plane primary;
+ 	struct drm_crtc crtc;
+ 	struct drm_encoder encoder;
+-	struct drm_connector connector;
++	struct drm_bridge *bridge;
++	struct drm_connector *connector;
++	struct drm_connector fallback_connector;
++	bool poll_initialized;
+ };
+ 
+ static inline struct charlotte_dpu *to_charlotte_dpu(struct drm_device *drm)
+@@ -845,15 +844,30 @@ static void charlotte_dpu_crtc_atomic_flush(struct drm_crtc *crtc,
+ 	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
+ }
+ 
+-static void charlotte_dpu_lt9611ux_set_output(struct charlotte_dpu *dpu,
+-					      bool enable);
++static enum drm_mode_status
++charlotte_dpu_crtc_mode_valid(struct drm_crtc *crtc,
++			      const struct drm_display_mode *mode)
++{
++	struct charlotte_dpu *dpu = to_charlotte_dpu(crtc->dev);
++	int vrefresh = drm_mode_vrefresh(mode);
++
++	/*
++	 * UEFI configures DSI0 + external bridge PLL/PHY for the active GOP
++	 * timing (e.g. 1920x1080@60). Restrict modes to the active scanout
++	 * geometry while still exposing full EDID & physical dimensions.
++	 */
++	if (mode->hdisplay != dpu->gop_width ||
++	    mode->vdisplay != dpu->gop_height)
++		return MODE_BAD;
++	if (vrefresh < 59 || vrefresh > 61)
++		return MODE_BAD;
++
++	return MODE_OK;
++}
+ 
+ static void charlotte_dpu_crtc_atomic_enable(struct drm_crtc *crtc,
+ 					     struct drm_atomic_state *state)
+ {
+-	struct charlotte_dpu *dpu = to_charlotte_dpu(crtc->dev);
+-
+-	charlotte_dpu_lt9611ux_set_output(dpu, true);
+ 	drm_crtc_vblank_on(crtc);
+ }
+ 
+@@ -871,10 +885,10 @@ static void charlotte_dpu_crtc_atomic_disable(struct drm_crtc *crtc,
+ 	}
+ 	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
+ 	drm_crtc_vblank_off(crtc);
+-	charlotte_dpu_lt9611ux_set_output(dpu, false);
+ }
+ 
+ static const struct drm_crtc_helper_funcs charlotte_dpu_crtc_helper_funcs = {
++	.mode_valid = charlotte_dpu_crtc_mode_valid,
+ 	.atomic_flush = charlotte_dpu_crtc_atomic_flush,
+ 	.atomic_enable = charlotte_dpu_crtc_atomic_enable,
+ 	.atomic_disable = charlotte_dpu_crtc_atomic_disable,
+@@ -891,293 +905,38 @@ static const struct drm_crtc_funcs charlotte_dpu_crtc_funcs = {
+ 	.disable_vblank = charlotte_dpu_disable_vblank,
+ };
+ 
+-/* Encoder & Connector */
++/* Encoder & Fallback Connector (used only when no external drm_bridge is configured) */
+ static const struct drm_encoder_funcs charlotte_dpu_encoder_funcs = {
+ 	.destroy = drm_encoder_cleanup,
+ };
+ 
+-/* LT9611UX MIPI-DSI to HDMI 2.0 bridge EDID read (configured via DT phandle) */
+-#define LT9611UX_EDID_LEN		256
+-
+-static int lt9611ux_i2c_write_byte(struct i2c_adapter *adap, u16 addr,
+-				   u8 reg, u8 val)
+-{
+-	u8 buf[2] = { reg, val };
+-	struct i2c_msg msg = {
+-		.addr = addr,
+-		.flags = 0,
+-		.len = sizeof(buf),
+-		.buf = buf,
+-	};
+-	int retry, ret = -EIO;
+-
+-	for (retry = 0; retry < 3; retry++) {
+-		ret = i2c_transfer(adap, &msg, 1);
+-		if (ret == 1)
+-			return 0;
+-	}
+-	return ret < 0 ? ret : -EIO;
+-}
+-
+-static int lt9611ux_i2c_read_byte(struct i2c_adapter *adap, u16 addr,
+-				  u8 reg, u8 *val)
+-{
+-	struct i2c_msg msgs[2] = {
+-		{
+-			.addr = addr,
+-			.flags = 0,
+-			.len = 1,
+-			.buf = &reg,
+-		},
+-		{
+-			.addr = addr,
+-			.flags = I2C_M_RD,
+-			.len = 1,
+-			.buf = val,
+-		},
+-	};
+-	int retry, ret = -EIO;
+-
+-	for (retry = 0; retry < 3; retry++) {
+-		ret = i2c_transfer(adap, msgs, 2);
+-		if (ret == 2)
+-			return 0;
+-	}
+-	return ret < 0 ? ret : -EIO;
+-}
+-
+-static struct i2c_adapter *
+-charlotte_dpu_find_lt9611ux(struct charlotte_dpu *dpu, u16 *addr_out)
+-{
+-	struct device_node *bridge_np, *bus_np;
+-	struct i2c_adapter *adap;
+-	u32 reg_addr;
+-
+-	bridge_np = of_parse_phandle(dpu->dev->of_node,
+-				     "hisilicon,edid-bridge", 0);
+-	if (!bridge_np)
+-		return ERR_PTR(-ENODEV);
+-
+-	if (!of_device_is_available(bridge_np) ||
+-	    (!of_device_is_compatible(bridge_np, "lontium,lt9611ux") &&
+-	     !of_device_is_compatible(bridge_np, "lontium,lt9611uxd")) ||
+-	    of_property_read_u32(bridge_np, "reg", &reg_addr) ||
+-	    reg_addr > 0x7f) {
+-		of_node_put(bridge_np);
+-		return ERR_PTR(-ENODEV);
+-	}
+-
+-	bus_np = of_get_parent(bridge_np);
+-	of_node_put(bridge_np);
+-	if (!bus_np)
+-		return ERR_PTR(-ENODEV);
+-
+-	adap = of_find_i2c_adapter_by_node(bus_np);
+-	of_node_put(bus_np);
+-	if (!adap)
+-		return ERR_PTR(-EPROBE_DEFER);
+-
+-	*addr_out = (u16)reg_addr;
+-	return adap;
+-}
+-
+-static void charlotte_dpu_lt9611ux_set_output(struct charlotte_dpu *dpu,
+-					      bool enable)
+-{
+-	struct i2c_adapter *adap;
+-	u16 addr;
+-	u8 val;
+-	int ret;
+-
+-	mutex_lock(&dpu->bridge_lock);
+-	if (enable == !dpu->hdmi_blanked)
+-		goto out_unlock;
+-
+-	adap = charlotte_dpu_find_lt9611ux(dpu, &addr);
+-	if (IS_ERR(adap))
+-		goto out_unlock;
+-
+-	/* Hold LT9611UX on-chip MCU (OCM) via 0x80ee=0x01 for TX control */
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0xff, 0x80);
+-	if (ret)
+-		goto out_put;
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0xee, 0x01);
+-	if (ret)
+-		goto out_put;
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0xff, 0x82);
+-	if (ret)
+-		goto out_put;
+-
+-	if (!enable) {
+-		if (lt9611ux_i2c_read_byte(adap, addr, 0x7f, &val) == 0 && val)
+-			dpu->lt9611ux_tx_saved = val;
+-		else if (!dpu->lt9611ux_tx_saved)
+-			dpu->lt9611ux_tx_saved = 0x70;
+-
+-		/*
+-		 * Disable HDMI TX TMDS drivers (0x827f=0x00) and keep OCM
+-		 * paused (0x80ee=0x01) so the MCU does not immediately
+-		 * re-enable output while MIPI-DSI video stays active.
+-		 */
+-		if (lt9611ux_i2c_write_byte(adap, addr, 0x7f, 0x00) == 0)
+-			dpu->hdmi_blanked = true;
+-	} else {
+-		val = dpu->lt9611ux_tx_saved ? dpu->lt9611ux_tx_saved : 0x70;
+-		(void)lt9611ux_i2c_write_byte(adap, addr, 0x7f, val);
+-		(void)lt9611ux_i2c_write_byte(adap, addr, 0xff, 0x80);
+-		(void)lt9611ux_i2c_write_byte(adap, addr, 0xee, 0x00);
+-		dpu->hdmi_blanked = false;
+-	}
+-
+-out_put:
+-	i2c_put_adapter(adap);
+-out_unlock:
+-	mutex_unlock(&dpu->bridge_lock);
+-}
+-
+-static int charlotte_dpu_read_lt9611ux_edid(struct charlotte_dpu *dpu,
+-					    u8 *buf, size_t len)
+-{
+-	struct i2c_adapter *adap;
+-	u16 addr;
+-	size_t i;
+-	int ret;
+-
+-	mutex_lock(&dpu->bridge_lock);
+-	adap = charlotte_dpu_find_lt9611ux(dpu, &addr);
+-	if (IS_ERR(adap)) {
+-		ret = PTR_ERR(adap);
+-		goto out_unlock;
+-	}
+-
+-	/* Enable LT9611UX I2C register control */
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0xff, 0x80);
+-	if (ret)
+-		goto out_put;
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0xee, 0x01);
+-	if (ret)
+-		goto out_put;
+-
+-	/* Select EDID shadow FIFO bank 0xb0 and reset read pointer */
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0xff, 0xb0);
+-	if (ret)
+-		goto out_disable;
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0x0b, 0x10);
+-	if (ret)
+-		goto out_disable;
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0xff, 0xb0);
+-	if (ret)
+-		goto out_disable;
+-	ret = lt9611ux_i2c_write_byte(adap, addr, 0x0a, 0x00);
+-	if (ret)
+-		goto out_disable;
+-
+-	for (i = 0; i < len; i++) {
+-		ret = lt9611ux_i2c_read_byte(adap, addr, 0xb0, &buf[i]);
+-		if (ret)
+-			goto out_disable;
+-	}
+-
+-out_disable:
+-	if (!dpu->hdmi_blanked) {
+-		(void)lt9611ux_i2c_write_byte(adap, addr, 0xff, 0x80);
+-		(void)lt9611ux_i2c_write_byte(adap, addr, 0xee, 0x00);
+-	}
+-out_put:
+-	i2c_put_adapter(adap);
+-out_unlock:
+-	mutex_unlock(&dpu->bridge_lock);
+-	return ret;
+-}
+-
+-static enum drm_mode_status
+-charlotte_dpu_connector_mode_valid(struct drm_connector *connector,
+-				   const struct drm_display_mode *mode)
+-{
+-	struct charlotte_dpu *dpu = to_charlotte_dpu(connector->dev);
+-	int vrefresh = drm_mode_vrefresh(mode);
+-
+-	/*
+-	 * UEFI configures DSI0 + LT9611UX PLL/PHY for the active GOP timing
+-	 * (1920x1080@60). Restrict advertised modes to the active scanout
+-	 * geometry while still exposing the full real EDID & physical size.
+-	 */
+-	if (mode->hdisplay != dpu->gop_width ||
+-	    mode->vdisplay != dpu->gop_height)
+-		return MODE_BAD;
+-	if (vrefresh < 59 || vrefresh > 61)
+-		return MODE_BAD;
+-
+-	return MODE_OK;
+-}
+-
+-static int charlotte_dpu_connector_get_modes(struct drm_connector *connector)
++static int charlotte_dpu_fallback_get_modes(struct drm_connector *connector)
+ {
+ 	struct charlotte_dpu *dpu = to_charlotte_dpu(connector->dev);
+ 	struct drm_display_mode *mode;
+-	u8 *raw_edid;
+-	int count = 0;
+-
+-	raw_edid = kmalloc(LT9611UX_EDID_LEN, GFP_KERNEL);
+-	if (raw_edid) {
+-		if (charlotte_dpu_read_lt9611ux_edid(dpu, raw_edid,
+-						     LT9611UX_EDID_LEN) == 0) {
+-			const struct drm_edid *drm_edid;
+-			size_t edid_size = (raw_edid[0x7e] == 0) ? 128 : LT9611UX_EDID_LEN;
+-
+-			drm_edid = drm_edid_alloc(raw_edid, edid_size);
+-			if (drm_edid && drm_edid_valid(drm_edid)) {
+-				drm_edid_connector_update(connector, drm_edid);
+-				count = drm_edid_connector_add_modes(connector);
+-				dev_info_once(dpu->dev,
+-					      "LT9611UX HDMI EDID loaded (%ux%u mm, %d raw modes)\n",
+-					      connector->display_info.width_mm,
+-					      connector->display_info.height_mm,
+-					      count);
+-			}
+-			drm_edid_free(drm_edid);
+-		}
+-		kfree(raw_edid);
+-	}
+-
+-	/* Ensure at least one valid mode matching UEFI GOP scanout exists */
+-	if (count > 0) {
+-		bool has_gop_mode = false;
+-
+-		list_for_each_entry(mode, &connector->probed_modes, head) {
+-			if (charlotte_dpu_connector_mode_valid(connector, mode) == MODE_OK) {
+-				has_gop_mode = true;
+-				break;
+-			}
+-		}
+-		if (has_gop_mode)
+-			return count;
+-	}
+ 
+ 	mode = drm_cvt_mode(connector->dev, dpu->gop_width, dpu->gop_height,
+ 			    60, false, false, false);
+-	if (mode) {
+-		mode->type |= DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
+-		drm_mode_probed_add(connector, mode);
+-		count++;
+-	}
++	if (!mode)
++		return 0;
+ 
+-	return count;
++	mode->type |= DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++	drm_mode_probed_add(connector, mode);
++	return 1;
+ }
+ 
+-static const struct drm_connector_helper_funcs charlotte_dpu_connector_helper_funcs = {
+-	.get_modes = charlotte_dpu_connector_get_modes,
+-	.mode_valid = charlotte_dpu_connector_mode_valid,
++static const struct drm_connector_helper_funcs charlotte_dpu_fallback_connector_helper_funcs = {
++	.get_modes = charlotte_dpu_fallback_get_modes,
+ };
+ 
+ static enum drm_connector_status
+-charlotte_dpu_connector_detect(struct drm_connector *connector, bool force)
++charlotte_dpu_fallback_detect(struct drm_connector *connector, bool force)
+ {
+ 	return connector_status_connected;
+ }
+ 
+-static const struct drm_connector_funcs charlotte_dpu_connector_funcs = {
+-	.detect = charlotte_dpu_connector_detect,
++static const struct drm_connector_funcs charlotte_dpu_fallback_connector_funcs = {
++	.detect = charlotte_dpu_fallback_detect,
+ 	.reset = drm_atomic_helper_connector_reset,
+ 	.fill_modes = drm_helper_probe_single_connector_modes,
+ 	.destroy = drm_connector_cleanup,
+@@ -1644,19 +1403,37 @@ static const struct drm_driver charlotte_dpu_drm_driver = {
+ static int charlotte_dpu_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
++	struct device_node *bridge_np;
++	struct drm_bridge *bridge = NULL;
+ 	struct charlotte_dpu *dpu;
+ 	struct drm_device *drm;
+ 	int ret;
+ 
++	/*
++	 * Resolve optional external drm_bridge (e.g. LT9611UX HDMI bridge)
++	 * BEFORE taking over from efifb so -EPROBE_DEFER stays lossless.
++	 */
++	bridge_np = of_parse_phandle(dev->of_node, "hisilicon,edid-bridge", 0);
++	if (bridge_np) {
++		if (of_device_is_available(bridge_np)) {
++			bridge = of_drm_find_bridge(bridge_np);
++			if (!bridge) {
++				of_node_put(bridge_np);
++				return -EPROBE_DEFER;
++			}
++		}
++		of_node_put(bridge_np);
++	}
++
+ 	dpu = devm_drm_dev_alloc(dev, &charlotte_dpu_drm_driver,
+ 				 struct charlotte_dpu, drm);
+ 	if (IS_ERR(dpu))
+ 		return PTR_ERR(dpu);
+ 
+ 	dpu->dev = dev;
++	dpu->bridge = bridge;
+ 	drm = &dpu->drm;
+ 	spin_lock_init(&dpu->irq_lock);
+-	mutex_init(&dpu->bridge_lock);
+ 	init_waitqueue_head(&dpu->vsync_wq);
+ 	init_waitqueue_head(&dpu->vact0_wq);
+ 	dpu->clear_fastboot_dbg = true;
+@@ -1845,14 +1622,28 @@ static int charlotte_dpu_probe(struct platform_device *pdev)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = drm_connector_init(drm, &dpu->connector,
+-				 &charlotte_dpu_connector_funcs,
+-				 DRM_MODE_CONNECTOR_HDMIA);
+-	if (ret)
+-		return ret;
+-	drm_connector_helper_add(&dpu->connector,
+-				 &charlotte_dpu_connector_helper_funcs);
+-	drm_connector_attach_encoder(&dpu->connector, &dpu->encoder);
++	if (dpu->bridge) {
++		ret = drm_bridge_attach(&dpu->encoder, dpu->bridge, NULL,
++					DRM_BRIDGE_ATTACH_NO_CONNECTOR);
++		if (ret)
++			return dev_err_probe(dev, ret,
++					     "failed to attach external drm_bridge\n");
++
++		dpu->connector = drm_bridge_connector_init(drm, &dpu->encoder);
++		if (IS_ERR(dpu->connector))
++			return PTR_ERR(dpu->connector);
++	} else {
++		ret = drm_connector_init(drm, &dpu->fallback_connector,
++					 &charlotte_dpu_fallback_connector_funcs,
++					 DRM_MODE_CONNECTOR_HDMIA);
++		if (ret)
++			return ret;
++		drm_connector_helper_add(&dpu->fallback_connector,
++					 &charlotte_dpu_fallback_connector_helper_funcs);
++		drm_connector_attach_encoder(&dpu->fallback_connector,
++					     &dpu->encoder);
++		dpu->connector = &dpu->fallback_connector;
++	}
+ 
+ 	ret = drm_vblank_init(drm, 1);
+ 	if (ret)
+@@ -1876,6 +1667,10 @@ static int charlotte_dpu_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	drm_mode_config_reset(drm);
++	if (dpu->bridge) {
++		drm_kms_helper_poll_init(drm);
++		dpu->poll_initialized = true;
++	}
+ 
+ 	/* Hand over cleanly from efifb to hisi-dpu */
+ 	aperture_remove_all_conflicting_devices(DRIVER_NAME);
+@@ -1883,14 +1678,19 @@ static int charlotte_dpu_probe(struct platform_device *pdev)
+ 	drm_debugfs_add_file(drm, "charlotte_dpu", charlotte_dpu_debugfs_show, NULL);
+ 
+ 	ret = drm_dev_register(drm, 0);
+-	if (ret)
++	if (ret) {
++		if (dpu->poll_initialized)
++			drm_kms_helper_poll_fini(drm);
+ 		return ret;
++	}
+ 
+ 	drm_client_setup(drm, NULL);
+ 
+-	dev_info(dev, "registered %s DRM/KMS (%ux%u@60, mode=%s, irq=%d)\n",
++	dev_info(dev, "registered %s DRM/KMS (%ux%u@60, mode=%s, bridge=%s, irq=%d)\n",
+ 		 DRIVER_NAME, dpu->gop_width, dpu->gop_height,
+-		 dpu->hw_direct ? "direct-dm" : "gop-shadow", dpu->dsi_irq);
++		 dpu->hw_direct ? "direct-dm" : "gop-shadow",
++		 dpu->bridge ? "external" : "fallback",
++		 dpu->dsi_irq);
+ 	return 0;
+ }
+ 
+@@ -1898,19 +1698,30 @@ static void charlotte_dpu_remove(struct platform_device *pdev)
+ {
+ 	struct charlotte_dpu *dpu = platform_get_drvdata(pdev);
+ 
++	if (dpu->poll_initialized)
++		drm_kms_helper_poll_fini(&dpu->drm);
+ 	drm_dev_unplug(&dpu->drm);
+ 	drm_atomic_helper_shutdown(&dpu->drm);
+ }
+ 
+-static int charlotte_dpu_suspend(struct device *dev)
++static void charlotte_dpu_shutdown(struct platform_device *pdev)
+ {
+-	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
++	struct charlotte_dpu *dpu = platform_get_drvdata(pdev);
+ 
+ 	if (!dpu)
+-		return 0;
++		return;
+ 
+-	dpu->hdmi_was_blanked_on_suspend = dpu->hdmi_blanked;
+-	charlotte_dpu_lt9611ux_set_output(dpu, false);
++	if (dpu->poll_initialized)
++		drm_kms_helper_poll_fini(&dpu->drm);
++	drm_atomic_helper_shutdown(&dpu->drm);
++}
++
++static int charlotte_dpu_suspend(struct device *dev)
++{
++	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
++
++	if (dpu && dpu->poll_initialized)
++		drm_kms_helper_poll_disable(&dpu->drm);
+ 	return 0;
+ }
+ 
+@@ -1918,11 +1729,8 @@ static int charlotte_dpu_resume(struct device *dev)
+ {
+ 	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
+ 
+-	if (!dpu)
+-		return 0;
+-
+-	if (!dpu->hdmi_was_blanked_on_suspend)
+-		charlotte_dpu_lt9611ux_set_output(dpu, true);
++	if (dpu && dpu->poll_initialized)
++		drm_kms_helper_poll_enable(&dpu->drm);
+ 	return 0;
+ }
+ 
+@@ -1930,15 +1738,17 @@ static int charlotte_dpu_freeze(struct device *dev)
+ {
+ 	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
+ 
+-	if (!dpu)
+-		return 0;
+-
+-	dpu->hdmi_was_blanked_on_suspend = dpu->hdmi_blanked;
++	if (dpu && dpu->poll_initialized)
++		drm_kms_helper_poll_disable(&dpu->drm);
+ 	return 0;
+ }
+ 
+ static int charlotte_dpu_thaw(struct device *dev)
+ {
++	struct charlotte_dpu *dpu = dev_get_drvdata(dev);
++
++	if (dpu && dpu->poll_initialized)
++		drm_kms_helper_poll_enable(&dpu->drm);
+ 	return 0;
+ }
+ 
+@@ -1969,13 +1779,8 @@ static int charlotte_dpu_restore(struct device *dev)
+ 		spin_unlock_irqrestore(&dpu->irq_lock, flags);
+ 	}
+ 
+-	/* Force LT9611UX HDMI output re-sync if display should be active */
+-	if (!dpu->hdmi_was_blanked_on_suspend) {
+-		mutex_lock(&dpu->bridge_lock);
+-		dpu->hdmi_blanked = true;
+-		mutex_unlock(&dpu->bridge_lock);
+-		charlotte_dpu_lt9611ux_set_output(dpu, true);
+-	}
++	if (dpu->poll_initialized)
++		drm_kms_helper_poll_enable(&dpu->drm);
+ 	return 0;
+ }
+ 
+@@ -1997,6 +1802,7 @@ MODULE_DEVICE_TABLE(of, charlotte_dpu_of_match);
+ static struct platform_driver charlotte_dpu_platform_driver = {
+ 	.probe = charlotte_dpu_probe,
+ 	.remove = charlotte_dpu_remove,
++	.shutdown = charlotte_dpu_shutdown,
+ 	.driver = {
+ 		.name = "charlotte-dpu",
+ 		.of_match_table = charlotte_dpu_of_match,
+diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
+new file mode 100644
+index 000000000..cc503cdbb
+--- /dev/null
++++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
+@@ -0,0 +1,486 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Lontium LT9611UX MIPI-DSI to HDMI 2.0 passive handover DRM bridge driver
++ * for HiSilicon Kirin 9000C ("charlotte") boards (e.g. QingYun W515x).
++ *
++ * Unlike mainline drivers/gpu/drm/bridge/lontium-lt9611uxc.c, this driver
++ * intentionally preserves the UEFI-initialized MIPI-DSI/HDMI PLL & timing
++ * state without resetting the bridge chip, while exposing standard Linux
++ * DRM bridge operations:
++ *   - Real HDMI HPD detection via register 0xb023 BIT(1) (DRM_BRIDGE_OP_DETECT)
++ *   - Full 256-byte EDID read from shadow FIFO bank 0xb0 (DRM_BRIDGE_OP_MODES)
++ *   - DPMS / s2idle / S4 HDMI TX TMDS blank/unblank via 0x80ee + 0x827f
++ */
++
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <linux/of.h>
++#include <linux/pm.h>
++#include <linux/screen_info.h>
++#include <linux/slab.h>
++
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_atomic_state_helper.h>
++#include <drm/drm_bridge.h>
++#include <drm/drm_connector.h>
++#include <drm/drm_edid.h>
++#include <drm/drm_modes.h>
++
++#define LT9611UX_EDID_LEN		256
++#define LT9611UX_TX_DEFAULT		0x70
++
++struct charlotte_lt9611ux {
++	struct drm_bridge bridge;
++	struct i2c_client *client;
++	struct mutex lock;
++
++	u32 gop_width;
++	u32 gop_height;
++	u8 chip_id[3];
++	u8 tx_saved;
++	bool hdmi_blanked;
++	bool was_blanked_on_suspend;
++	bool edid_logged;
++};
++
++static inline struct charlotte_lt9611ux *
++bridge_to_lt9611ux(struct drm_bridge *bridge)
++{
++	return container_of(bridge, struct charlotte_lt9611ux, bridge);
++}
++
++static int lt9611ux_write_byte(struct i2c_client *client, u8 reg, u8 val)
++{
++	u8 buf[2] = { reg, val };
++	struct i2c_msg msg = {
++		.addr = client->addr,
++		.flags = 0,
++		.len = sizeof(buf),
++		.buf = buf,
++	};
++	int retry, ret = -EIO;
++
++	for (retry = 0; retry < 3; retry++) {
++		ret = i2c_transfer(client->adapter, &msg, 1);
++		if (ret == 1)
++			return 0;
++	}
++	return ret < 0 ? ret : -EIO;
++}
++
++static int lt9611ux_read_byte(struct i2c_client *client, u8 reg, u8 *val)
++{
++	struct i2c_msg msgs[2] = {
++		{
++			.addr = client->addr,
++			.flags = 0,
++			.len = 1,
++			.buf = &reg,
++		},
++		{
++			.addr = client->addr,
++			.flags = I2C_M_RD,
++			.len = 1,
++			.buf = val,
++		},
++	};
++	int retry, ret = -EIO;
++
++	for (retry = 0; retry < 3; retry++) {
++		ret = i2c_transfer(client->adapter, msgs, 2);
++		if (ret == 2)
++			return 0;
++	}
++	return ret < 0 ? ret : -EIO;
++}
++
++static int lt9611ux_ocm_hold(struct charlotte_lt9611ux *lt)
++{
++	int ret;
++
++	ret = lt9611ux_write_byte(lt->client, 0xff, 0x80);
++	if (ret)
++		return ret;
++	return lt9611ux_write_byte(lt->client, 0xee, 0x01);
++}
++
++static void lt9611ux_ocm_release(struct charlotte_lt9611ux *lt)
++{
++	(void)lt9611ux_write_byte(lt->client, 0xff, 0x80);
++	(void)lt9611ux_write_byte(lt->client, 0xee, 0x00);
++}
++
++static void lt9611ux_set_output(struct charlotte_lt9611ux *lt, bool enable)
++{
++	u8 val;
++	int ret;
++
++	mutex_lock(&lt->lock);
++	if (enable == !lt->hdmi_blanked)
++		goto out_unlock;
++
++	ret = lt9611ux_ocm_hold(lt);
++	if (ret)
++		goto out_unlock;
++
++	ret = lt9611ux_write_byte(lt->client, 0xff, 0x82);
++	if (ret) {
++		if (!lt->hdmi_blanked)
++			lt9611ux_ocm_release(lt);
++		goto out_unlock;
++	}
++
++	if (!enable) {
++		if (lt9611ux_read_byte(lt->client, 0x7f, &val) == 0 && val)
++			lt->tx_saved = val;
++		else if (!lt->tx_saved)
++			lt->tx_saved = LT9611UX_TX_DEFAULT;
++
++		/*
++		 * Disable HDMI TX TMDS drivers (0x827f=0x00) and keep the
++		 * on-chip MCU paused (0x80ee=0x01) so it does not immediately
++		 * re-enable output while MIPI-DSI video remains active.
++		 */
++		if (lt9611ux_write_byte(lt->client, 0x7f, 0x00) == 0)
++			lt->hdmi_blanked = true;
++		else
++			lt9611ux_ocm_release(lt);
++	} else {
++		val = lt->tx_saved ? lt->tx_saved : LT9611UX_TX_DEFAULT;
++		(void)lt9611ux_write_byte(lt->client, 0x7f, val);
++		lt9611ux_ocm_release(lt);
++		lt->hdmi_blanked = false;
++	}
++
++out_unlock:
++	mutex_unlock(&lt->lock);
++}
++
++static int lt9611ux_read_hpd_locked(struct charlotte_lt9611ux *lt, bool *connected)
++{
++	u8 hpd_status = 0;
++	int ret;
++
++	ret = lt9611ux_ocm_hold(lt);
++	if (ret)
++		return ret;
++
++	ret = lt9611ux_write_byte(lt->client, 0xff, 0xb0);
++	if (!ret)
++		ret = lt9611ux_read_byte(lt->client, 0x23, &hpd_status);
++
++	if (!lt->hdmi_blanked)
++		lt9611ux_ocm_release(lt);
++
++	if (ret)
++		return ret;
++
++	*connected = !!(hpd_status & BIT(1));
++	return 0;
++}
++
++static int lt9611ux_read_edid_locked(struct charlotte_lt9611ux *lt,
++				     u8 *buf, size_t len)
++{
++	size_t i;
++	int ret;
++
++	ret = lt9611ux_ocm_hold(lt);
++	if (ret)
++		return ret;
++
++	/* Select EDID shadow FIFO bank 0xb0 and reset read pointer */
++	ret = lt9611ux_write_byte(lt->client, 0xff, 0xb0);
++	if (ret)
++		goto out_release;
++	ret = lt9611ux_write_byte(lt->client, 0x0b, 0x10);
++	if (ret)
++		goto out_release;
++	ret = lt9611ux_write_byte(lt->client, 0xff, 0xb0);
++	if (ret)
++		goto out_release;
++	ret = lt9611ux_write_byte(lt->client, 0x0a, 0x00);
++	if (ret)
++		goto out_release;
++
++	for (i = 0; i < len; i++) {
++		ret = lt9611ux_read_byte(lt->client, 0xb0, &buf[i]);
++		if (ret)
++			goto out_release;
++	}
++
++out_release:
++	if (!lt->hdmi_blanked)
++		lt9611ux_ocm_release(lt);
++	return ret;
++}
++
++static int lt9611ux_bridge_attach(struct drm_bridge *bridge,
++				  struct drm_encoder *encoder,
++				  enum drm_bridge_attach_flags flags)
++{
++	if (!(flags & DRM_BRIDGE_ATTACH_NO_CONNECTOR)) {
++		dev_err(&bridge_to_lt9611ux(bridge)->client->dev,
++			"DRM_BRIDGE_ATTACH_NO_CONNECTOR is required\n");
++		return -EINVAL;
++	}
++	return 0;
++}
++
++static enum drm_connector_status
++lt9611ux_bridge_detect(struct drm_bridge *bridge,
++		       struct drm_connector *connector)
++{
++	struct charlotte_lt9611ux *lt = bridge_to_lt9611ux(bridge);
++	bool connected = true;
++	int ret;
++
++	mutex_lock(&lt->lock);
++	ret = lt9611ux_read_hpd_locked(lt, &connected);
++	mutex_unlock(&lt->lock);
++
++	if (ret)
++		return connector_status_unknown;
++
++	return connected ? connector_status_connected :
++			   connector_status_disconnected;
++}
++
++static int lt9611ux_bridge_get_modes(struct drm_bridge *bridge,
++				     struct drm_connector *connector)
++{
++	struct charlotte_lt9611ux *lt = bridge_to_lt9611ux(bridge);
++	struct drm_display_mode *mode;
++	u8 *raw_edid;
++	int count = 0;
++	bool has_gop_mode = false;
++
++	raw_edid = kmalloc(LT9611UX_EDID_LEN, GFP_KERNEL);
++	if (raw_edid) {
++		int ret;
++
++		mutex_lock(&lt->lock);
++		ret = lt9611ux_read_edid_locked(lt, raw_edid, LT9611UX_EDID_LEN);
++		mutex_unlock(&lt->lock);
++
++		if (ret == 0) {
++			const struct drm_edid *drm_edid;
++			size_t edid_size = (raw_edid[0x7e] == 0) ? 128 : LT9611UX_EDID_LEN;
++
++			drm_edid = drm_edid_alloc(raw_edid, edid_size);
++			if (drm_edid && drm_edid_valid(drm_edid)) {
++				drm_edid_connector_update(connector, drm_edid);
++				count = drm_edid_connector_add_modes(connector);
++				if (!lt->edid_logged) {
++					dev_info(&lt->client->dev,
++						 "HDMI EDID loaded (%ux%u mm, %d raw modes)\n",
++						 connector->display_info.width_mm,
++						 connector->display_info.height_mm,
++						 count);
++					lt->edid_logged = true;
++				}
++			} else {
++				drm_edid_connector_update(connector, NULL);
++			}
++			drm_edid_free(drm_edid);
++		}
++		kfree(raw_edid);
++	}
++
++	/* Ensure at least one 60 Hz mode matching the live UEFI GOP geometry exists */
++	list_for_each_entry(mode, &connector->probed_modes, head) {
++		int vrefresh = drm_mode_vrefresh(mode);
++
++		if (mode->hdisplay == lt->gop_width &&
++		    mode->vdisplay == lt->gop_height &&
++		    vrefresh >= 59 && vrefresh <= 61) {
++			has_gop_mode = true;
++			break;
++		}
++	}
++
++	if (!has_gop_mode) {
++		mode = drm_cvt_mode(connector->dev, lt->gop_width, lt->gop_height,
++				    60, false, false, false);
++		if (mode) {
++			mode->type |= DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++			drm_mode_probed_add(connector, mode);
++			count++;
++		}
++	}
++
++	return count;
++}
++
++static void lt9611ux_bridge_atomic_enable(struct drm_bridge *bridge,
++					  struct drm_atomic_state *state)
++{
++	lt9611ux_set_output(bridge_to_lt9611ux(bridge), true);
++}
++
++static void lt9611ux_bridge_atomic_disable(struct drm_bridge *bridge,
++					   struct drm_atomic_state *state)
++{
++	lt9611ux_set_output(bridge_to_lt9611ux(bridge), false);
++}
++
++static const struct drm_bridge_funcs charlotte_lt9611ux_bridge_funcs = {
++	.attach = lt9611ux_bridge_attach,
++	.detect = lt9611ux_bridge_detect,
++	.get_modes = lt9611ux_bridge_get_modes,
++	.atomic_enable = lt9611ux_bridge_atomic_enable,
++	.atomic_disable = lt9611ux_bridge_atomic_disable,
++	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
++	.atomic_reset = drm_atomic_helper_bridge_reset,
++};
++
++static int charlotte_lt9611ux_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct charlotte_lt9611ux *lt;
++	bool hpd = false;
++	int ret;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C))
++		return -ENODEV;
++
++	lt = devm_drm_bridge_alloc(dev, struct charlotte_lt9611ux, bridge,
++				   &charlotte_lt9611ux_bridge_funcs);
++	if (IS_ERR(lt))
++		return PTR_ERR(lt);
++
++	lt->client = client;
++	mutex_init(&lt->lock);
++	lt->gop_width = screen_info.lfb_width ? screen_info.lfb_width : 1920;
++	lt->gop_height = screen_info.lfb_height ? screen_info.lfb_height : 1080;
++	i2c_set_clientdata(client, lt);
++
++	/* Read chip ID and initial HPD state without resetting live UEFI output */
++	mutex_lock(&lt->lock);
++	if (lt9611ux_ocm_hold(lt) == 0) {
++		if (lt9611ux_write_byte(client, 0xff, 0x81) == 0) {
++			(void)lt9611ux_read_byte(client, 0x00, &lt->chip_id[0]);
++			(void)lt9611ux_read_byte(client, 0x01, &lt->chip_id[1]);
++			(void)lt9611ux_read_byte(client, 0x02, &lt->chip_id[2]);
++		}
++		if (lt9611ux_write_byte(client, 0xff, 0x82) == 0)
++			(void)lt9611ux_read_byte(client, 0x7f, &lt->tx_saved);
++		if (lt9611ux_write_byte(client, 0xff, 0xb0) == 0) {
++			u8 st = 0;
++
++			if (lt9611ux_read_byte(client, 0x23, &st) == 0)
++				hpd = !!(st & BIT(1));
++		}
++		lt9611ux_ocm_release(lt);
++	}
++	mutex_unlock(&lt->lock);
++
++	lt->bridge.of_node = dev->of_node;
++	lt->bridge.ops = DRM_BRIDGE_OP_DETECT | DRM_BRIDGE_OP_MODES;
++	lt->bridge.type = DRM_MODE_CONNECTOR_HDMIA;
++
++	ret = devm_drm_bridge_add(dev, &lt->bridge);
++	if (ret)
++		return ret;
++
++	dev_info(dev,
++		 "LT9611UX HDMI bridge ready (id=%02x:%02x:%02x, tx=%#x, hpd=%d)\n",
++		 lt->chip_id[0], lt->chip_id[1], lt->chip_id[2],
++		 lt->tx_saved, hpd ? 1 : 0);
++	return 0;
++}
++
++static int charlotte_lt9611ux_suspend(struct device *dev)
++{
++	struct charlotte_lt9611ux *lt = dev_get_drvdata(dev);
++
++	if (!lt)
++		return 0;
++
++	lt->was_blanked_on_suspend = lt->hdmi_blanked;
++	lt9611ux_set_output(lt, false);
++	return 0;
++}
++
++static int charlotte_lt9611ux_resume(struct device *dev)
++{
++	struct charlotte_lt9611ux *lt = dev_get_drvdata(dev);
++
++	if (!lt)
++		return 0;
++
++	if (!lt->was_blanked_on_suspend)
++		lt9611ux_set_output(lt, true);
++	return 0;
++}
++
++static int charlotte_lt9611ux_freeze(struct device *dev)
++{
++	struct charlotte_lt9611ux *lt = dev_get_drvdata(dev);
++
++	if (!lt)
++		return 0;
++
++	lt->was_blanked_on_suspend = lt->hdmi_blanked;
++	return 0;
++}
++
++static int charlotte_lt9611ux_thaw(struct device *dev)
++{
++	return 0;
++}
++
++static int charlotte_lt9611ux_restore(struct device *dev)
++{
++	struct charlotte_lt9611ux *lt = dev_get_drvdata(dev);
++
++	if (!lt)
++		return 0;
++
++	if (!lt->was_blanked_on_suspend) {
++		mutex_lock(&lt->lock);
++		lt->hdmi_blanked = true;
++		mutex_unlock(&lt->lock);
++		lt9611ux_set_output(lt, true);
++	}
++	return 0;
++}
++
++static const struct dev_pm_ops charlotte_lt9611ux_pm_ops = {
++	.suspend  = pm_sleep_ptr(charlotte_lt9611ux_suspend),
++	.resume   = pm_sleep_ptr(charlotte_lt9611ux_resume),
++	.freeze   = pm_sleep_ptr(charlotte_lt9611ux_freeze),
++	.thaw     = pm_sleep_ptr(charlotte_lt9611ux_thaw),
++	.poweroff = pm_sleep_ptr(charlotte_lt9611ux_suspend),
++	.restore  = pm_sleep_ptr(charlotte_lt9611ux_restore),
++};
++
++static const struct of_device_id charlotte_lt9611ux_of_match[] = {
++	{ .compatible = "lontium,lt9611ux" },
++	{ .compatible = "lontium,lt9611uxd" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, charlotte_lt9611ux_of_match);
++
++static const struct i2c_device_id charlotte_lt9611ux_id[] = {
++	{ "lt9611ux" },
++	{ "lt9611uxd" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, charlotte_lt9611ux_id);
++
++static struct i2c_driver charlotte_lt9611ux_driver = {
++	.driver = {
++		.name = "charlotte-lt9611ux",
++		.of_match_table = charlotte_lt9611ux_of_match,
++		.pm = pm_sleep_ptr(&charlotte_lt9611ux_pm_ops),
++	},
++	.probe = charlotte_lt9611ux_probe,
++	.id_table = charlotte_lt9611ux_id,
++};
++module_i2c_driver(charlotte_lt9611ux_driver);
++
++MODULE_LICENSE("GPL");
++MODULE_DESCRIPTION("Lontium LT9611UX passive-handover DRM bridge for Kirin 9000C");
+-- 
+2.56.1
+
