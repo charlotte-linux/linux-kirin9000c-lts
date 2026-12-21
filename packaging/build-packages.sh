@@ -105,6 +105,7 @@ URL:            https://github.com/charlotte-linux/linux-kirin9000c-lts
 ExclusiveArch:  aarch64
 AutoReqProv:    no
 Requires:       kmod
+Recommends:     linux-firmware
 
 %description
 Mainline Linux ${KREL} kernel for HiSilicon Kirin 9000C (charlotte) boards
@@ -183,7 +184,7 @@ Section: kernel
 Priority: optional
 Installed-Size: ${inst_kb}
 Depends: kmod
-Recommends: initramfs-tools | dracut
+Recommends: initramfs-tools | dracut, firmware-realtek | linux-firmware
 Homepage: https://github.com/charlotte-linux/linux-kirin9000c-lts
 Description: Mainline Linux ${PKG_VER} LTS kernel for HiSilicon Kirin 9000C
  Mainline Linux ${KREL} kernel (${HVGR_DESC}) for HiSilicon Kirin 9000C
@@ -277,6 +278,7 @@ depend = coreutils
 depend = kmod
 optdepend = mkinitcpio: automatic initramfs generation
 optdepend = grub: bootloader with /etc/grub.d/42_kirin9000c_lts support
+optdepend = linux-firmware: Realtek RTL8153 USB NIC firmware
 backup = etc/mkinitcpio.d/linux-kirin9000c-lts.preset
 backup = etc/grub.d/42_kirin9000c_lts
 EOF
