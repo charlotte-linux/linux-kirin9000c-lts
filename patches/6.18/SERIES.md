@@ -67,6 +67,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0060` | `cpufreq/dts: charlotte: block cpufreq-dt conflict and enable EAS Energy Model` | Local (Phase 5/Std) |
 | `0061` | `watchdog: charlotte-deadman: register standard Linux /dev/watchdog0 device` | Local (Phase 5/Std) |
 | `0062` | `ASoC: hisilicon: charlotte-asp: track DMAC errors in diag and quiet probe noise` | Local (Phase 5/Std) |
+| `0063` | `thermal/dts: charlotte: expose tsens hwmon sysfs and relax idle polling to 2s` | Local (Phase 5/Std) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
