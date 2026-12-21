@@ -1,0 +1,67 @@
+From 753519950f258cc466382f545f91f1d024020696 Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 11:51:32 +0800
+Subject: [PATCH] drm/charlotte: clean and invalidate shmem pages on arm64 to
+ prevent HEBC corruption
+
+---
+ .../hisilicon/charlotte/charlotte_dpu_drm.c   | 33 +++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+index f6aeb0e90..dc871c5af 100644
+--- a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
++++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
+@@ -313,9 +313,36 @@ static const struct drm_gem_object_funcs charlotte_dpu_dma_gem_funcs = {
+ 	.vm_ops = &drm_gem_dma_vm_ops,
+ };
+ 
++static void charlotte_dpu_shmem_flush_pages(struct drm_gem_shmem_object *shmem)
++{
++	struct device *dev = shmem->base.dev->dev;
++	size_t i, npages = shmem->base.size >> PAGE_SHIFT;
++
++	if (!shmem->pages)
++		return;
++
++	/*
++	 * On arm64, drm_gem_shmem_get_pages_locked() does not flush cached
++	 * zero-page lines left in CPU D-cache (unlike x86 set_pages_array_wc
++	 * or CMA dma_alloc_wc -> arch_dma_prep_coherent). Clean & invalidate
++	 * every page to PoC before handing the buffer to non-coherent GPU/WC
++	 * mappings so dirty CPU cache evictions cannot corrupt HEBC tiles.
++	 */
++	for (i = 0; i < npages; i++) {
++		phys_addr_t paddr = page_to_phys(shmem->pages[i]);
++
++		dma_sync_single_for_device(dev, paddr, PAGE_SIZE, DMA_TO_DEVICE);
++		dma_sync_single_for_cpu(dev, paddr, PAGE_SIZE, DMA_FROM_DEVICE);
++	}
++}
++
+ static void charlotte_dpu_shmem_gem_free(struct drm_gem_object *obj)
+ {
+ 	struct charlotte_dpu *dpu = to_charlotte_dpu(obj->dev);
++	struct drm_gem_shmem_object *shmem = to_drm_gem_shmem_obj(obj);
++
++	if (!drm_gem_is_imported(obj) && refcount_read(&shmem->pages_pin_count))
++		drm_gem_shmem_unpin(shmem);
+ 
+ 	atomic64_dec(&dpu->gem_shmem_count);
+ 	atomic64_sub(obj->size, &dpu->gem_shmem_bytes);
+@@ -394,6 +421,12 @@ static int charlotte_dpu_gem_create_ioctl(struct drm_device *drm, void *data,
+ 		if (IS_ERR(shmem))
+ 			return PTR_ERR(shmem);
+ 		shmem->map_wc = true;
++		ret = drm_gem_shmem_pin(shmem);
++		if (ret) {
++			drm_gem_object_put(&shmem->base);
++			return ret;
++		}
++		charlotte_dpu_shmem_flush_pages(shmem);
+ 		shmem->base.funcs = &charlotte_dpu_shmem_gem_funcs;
+ 		obj = &shmem->base;
+ 		atomic64_inc(&dpu->gem_shmem_count);
+-- 
+2.56.1
+

@@ -70,6 +70,7 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0063` | `thermal/dts: charlotte: expose tsens hwmon sysfs and relax idle polling to 2s` | Local (Phase 5/Std) |
 | `0064` | `drm/charlotte: decouple render-node offscreen GEM from CMA using shmem and add debugfs` | Local (Phase 5/DRM) |
 | `0065` | `drm/charlotte: split LT9611UX into standalone drm_bridge with HPD polling` | Local (Phase 5/DRM) |
+| `0066` | `drm/charlotte: clean and invalidate shmem pages on arm64 to prevent HEBC corruption` | Local (Phase 5/DRM) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
