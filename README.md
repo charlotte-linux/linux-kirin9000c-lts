@@ -42,6 +42,14 @@ docs/          硬件测绘记录、Maleoon 910 ABI 笔记与适配日志
 - **Debian / Ubuntu / Kylin**：`sudo apt install ./linux-kirin9000c-lts_*_arm64.deb`
 - **Arch Linux ARM**：`sudo pacman -U linux-kirin9000c-lts-*-aarch64.pkg.tar.zst`
 
+> **安装后注意事项：**
+> 1. 为避免误改双系统原厂 GRUB，软件包**不会**自动刷新 `grub.cfg`，而是安装了 `/etc/grub.d/42_kirin9000c_lts` 钩子（排在原厂项之后，不抢占默认项）。单系统安装后请手动执行一次对应的 GRUB 刷新命令：
+>    - Fedora：`sudo grub2-mkconfig -o /boot/grub2/grub.cfg`
+>    - Debian / Ubuntu / Kylin：`sudo update-grub`
+>    - Arch Linux：`sudo grub-mkconfig -o /boot/grub/grub.cfg`
+>    - 双系统用户建议使用 [kirin9000c-boot-harness](https://github.com/charlotte-linux/kirin9000c-boot-harness) 写入独立的 `custom.cfg`。
+> 2. 包内已包含 BTF 匹配的 `hvgr_kmd.ko`，不含闭源固件 `jmcp_riscv_cf.bin`；安装 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat) 时会自动从本机原厂分区提取并安装到 `/vendor/firmware/` 与 `/lib/firmware/`。
+
 本地编译完成后也可以一键打包全部三种格式到 `dist/`：
 
 ```bash
