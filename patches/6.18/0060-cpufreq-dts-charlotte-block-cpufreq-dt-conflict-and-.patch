@@ -1,0 +1,174 @@
+From 99d6913e6795097d399471de1014b7d028cdce1d Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:50:28 +0800
+Subject: [PATCH 60/62] cpufreq/dts: charlotte: block cpufreq-dt conflict and
+ enable EAS Energy Model
+
+---
+ .../boot/dts/hisilicon/charlotte-w515x.dts    | 104 +++++++++---------
+ drivers/cpufreq/charlotte-cpufreq.c           |   1 +
+ drivers/cpufreq/cpufreq-dt-platdev.c          |   2 +
+ 3 files changed, 55 insertions(+), 52 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts b/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
+index 6cab3a55f..549549c3d 100644
+--- a/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
++++ b/arch/arm64/boot/dts/hisilicon/charlotte-w515x.dts
+@@ -46,58 +46,58 @@ w515x_opp0: w515x-opp-table-0 {
+ 			compatible = "operating-points-v2";
+ 			opp-shared;
+ 
+-			opp-418000000  { opp-hz = /bits/ 64 <418000000>; };
+-			opp-490000000  { opp-hz = /bits/ 64 <490000000>; };
+-			opp-550000000  { opp-hz = /bits/ 64 <550000000>; };
+-			opp-668000000  { opp-hz = /bits/ 64 <668000000>; };
+-			opp-758000000  { opp-hz = /bits/ 64 <758000000>; };
+-			opp-864000000  { opp-hz = /bits/ 64 <864000000>; };
+-			opp-1018000000 { opp-hz = /bits/ 64 <1018000000>; };
+-			opp-1148000000 { opp-hz = /bits/ 64 <1148000000>; };
+-			opp-1287000000 { opp-hz = /bits/ 64 <1287000000>; };
+-			opp-1430000000 { opp-hz = /bits/ 64 <1430000000>; };
+-			opp-1530000000 { opp-hz = /bits/ 64 <1530000000>; };
++			opp-418000000  { opp-hz = /bits/ 64 <418000000>;  opp-microwatt = <36000>; };
++			opp-490000000  { opp-hz = /bits/ 64 <490000000>;  opp-microwatt = <43000>; };
++			opp-550000000  { opp-hz = /bits/ 64 <550000000>;  opp-microwatt = <49000>; };
++			opp-668000000  { opp-hz = /bits/ 64 <668000000>;  opp-microwatt = <61000>; };
++			opp-758000000  { opp-hz = /bits/ 64 <758000000>;  opp-microwatt = <71000>; };
++			opp-864000000  { opp-hz = /bits/ 64 <864000000>;  opp-microwatt = <84000>; };
++			opp-1018000000 { opp-hz = /bits/ 64 <1018000000>; opp-microwatt = <108000>; };
++			opp-1148000000 { opp-hz = /bits/ 64 <1148000000>; opp-microwatt = <130000>; };
++			opp-1287000000 { opp-hz = /bits/ 64 <1287000000>; opp-microwatt = <152000>; };
++			opp-1430000000 { opp-hz = /bits/ 64 <1430000000>; opp-microwatt = <185000>; };
++			opp-1530000000 { opp-hz = /bits/ 64 <1530000000>; opp-microwatt = <212000>; };
+ 		};
+ 
+ 		w515x_opp1: w515x-opp-table-1 {
+ 			compatible = "operating-points-v2";
+ 			opp-shared;
+ 
+-			opp-418000000  { opp-hz = /bits/ 64 <418000000>; };
+-			opp-450000000  { opp-hz = /bits/ 64 <450000000>; };
+-			opp-576000000  { opp-hz = /bits/ 64 <576000000>; };
+-			opp-692000000  { opp-hz = /bits/ 64 <692000000>; };
+-			opp-750000000  { opp-hz = /bits/ 64 <750000000>; };
+-			opp-869000000  { opp-hz = /bits/ 64 <869000000>; };
+-			opp-999000000  { opp-hz = /bits/ 64 <999000000>; };
+-			opp-1104000000 { opp-hz = /bits/ 64 <1104000000>; };
+-			opp-1204000000 { opp-hz = /bits/ 64 <1204000000>; };
+-			opp-1325000000 { opp-hz = /bits/ 64 <1325000000>; };
+-			opp-1440000000 { opp-hz = /bits/ 64 <1440000000>; };
+-			opp-1570000000 { opp-hz = /bits/ 64 <1570000000>; };
+-			opp-1652000000 { opp-hz = /bits/ 64 <1652000000>; };
+-			opp-1748000000 { opp-hz = /bits/ 64 <1748000000>; };
+-			opp-1850000000 { opp-hz = /bits/ 64 <1850000000>; };
+-			opp-1930000000 { opp-hz = /bits/ 64 <1930000000>; };
+-			opp-2020000000 { opp-hz = /bits/ 64 <2020000000>; };
+-			opp-2150000000 { opp-hz = /bits/ 64 <2150000000>; };
++			opp-418000000  { opp-hz = /bits/ 64 <418000000>;  opp-microwatt = <127000>; };
++			opp-450000000  { opp-hz = /bits/ 64 <450000000>;  opp-microwatt = <137000>; };
++			opp-576000000  { opp-hz = /bits/ 64 <576000000>;  opp-microwatt = <176000>; };
++			opp-692000000  { opp-hz = /bits/ 64 <692000000>;  opp-microwatt = <212000>; };
++			opp-750000000  { opp-hz = /bits/ 64 <750000000>;  opp-microwatt = <230000>; };
++			opp-869000000  { opp-hz = /bits/ 64 <869000000>;  opp-microwatt = <267000>; };
++			opp-999000000  { opp-hz = /bits/ 64 <999000000>;  opp-microwatt = <307000>; };
++			opp-1104000000 { opp-hz = /bits/ 64 <1104000000>; opp-microwatt = <340000>; };
++			opp-1204000000 { opp-hz = /bits/ 64 <1204000000>; opp-microwatt = <373000>; };
++			opp-1325000000 { opp-hz = /bits/ 64 <1325000000>; opp-microwatt = <429000>; };
++			opp-1440000000 { opp-hz = /bits/ 64 <1440000000>; opp-microwatt = <489000>; };
++			opp-1570000000 { opp-hz = /bits/ 64 <1570000000>; opp-microwatt = <566000>; };
++			opp-1652000000 { opp-hz = /bits/ 64 <1652000000>; opp-microwatt = <639000>; };
++			opp-1748000000 { opp-hz = /bits/ 64 <1748000000>; opp-microwatt = <712000>; };
++			opp-1850000000 { opp-hz = /bits/ 64 <1850000000>; opp-microwatt = <795000>; };
++			opp-1930000000 { opp-hz = /bits/ 64 <1930000000>; opp-microwatt = <876000>; };
++			opp-2020000000 { opp-hz = /bits/ 64 <2020000000>; opp-microwatt = <956000>; };
++			opp-2150000000 { opp-hz = /bits/ 64 <2150000000>; opp-microwatt = <1144000>; };
+ 		};
+ 
+ 		w515x_opp2: w515x-opp-table-2 {
+ 			compatible = "operating-points-v2";
+ 			opp-shared;
+ 
+-			opp-1239000000 { opp-hz = /bits/ 64 <1239000000>; };
+-			opp-1364000000 { opp-hz = /bits/ 64 <1364000000>; };
+-			opp-1479000000 { opp-hz = /bits/ 64 <1479000000>; };
+-			opp-1594000000 { opp-hz = /bits/ 64 <1594000000>; };
+-			opp-1696000000 { opp-hz = /bits/ 64 <1696000000>; };
+-			opp-1844000000 { opp-hz = /bits/ 64 <1844000000>; };
+-			opp-1992000000 { opp-hz = /bits/ 64 <1992000000>; };
+-			opp-2120000000 { opp-hz = /bits/ 64 <2120000000>; };
+-			opp-2237000000 { opp-hz = /bits/ 64 <2237000000>; };
+-			opp-2350000000 { opp-hz = /bits/ 64 <2350000000>; };
+-			opp-2487000000 { opp-hz = /bits/ 64 <2487000000>; };
++			opp-1239000000 { opp-hz = /bits/ 64 <1239000000>; opp-microwatt = <501000>; };
++			opp-1364000000 { opp-hz = /bits/ 64 <1364000000>; opp-microwatt = <574000>; };
++			opp-1479000000 { opp-hz = /bits/ 64 <1479000000>; opp-microwatt = <648000>; };
++			opp-1594000000 { opp-hz = /bits/ 64 <1594000000>; opp-microwatt = <737000>; };
++			opp-1696000000 { opp-hz = /bits/ 64 <1696000000>; opp-microwatt = <811000>; };
++			opp-1844000000 { opp-hz = /bits/ 64 <1844000000>; opp-microwatt = <930000>; };
++			opp-1992000000 { opp-hz = /bits/ 64 <1992000000>; opp-microwatt = <1094000>; };
++			opp-2120000000 { opp-hz = /bits/ 64 <2120000000>; opp-microwatt = <1238000>; };
++			opp-2237000000 { opp-hz = /bits/ 64 <2237000000>; opp-microwatt = <1405000>; };
++			opp-2350000000 { opp-hz = /bits/ 64 <2350000000>; opp-microwatt = <1602000>; };
++			opp-2487000000 { opp-hz = /bits/ 64 <2487000000>; opp-microwatt = <1906000>; };
+ 		};
+ 	};
+ 
+@@ -579,18 +579,18 @@ pstore-mem@2fc40000 {
+ 	};
+ };
+ 
+-&cpu0  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; };
+-&cpu1  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; };
+-&cpu2  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; };
+-&cpu3  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; };
+-&cpu4  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; };
+-&cpu5  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; };
+-&cpu6  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; };
+-&cpu7  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; };
+-&cpu8  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; };
+-&cpu9  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; };
+-&cpu10 { operating-points-v2 = <&w515x_opp2>; #cooling-cells = <2>; };
+-&cpu11 { operating-points-v2 = <&w515x_opp2>; #cooling-cells = <2>; };
++&cpu0  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; dynamic-power-coefficient = <65>; };
++&cpu1  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; dynamic-power-coefficient = <65>; };
++&cpu2  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; dynamic-power-coefficient = <65>; };
++&cpu3  { operating-points-v2 = <&w515x_opp0>; #cooling-cells = <2>; dynamic-power-coefficient = <65>; };
++&cpu4  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu5  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu6  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu7  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu8  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu9  { operating-points-v2 = <&w515x_opp1>; #cooling-cells = <2>; dynamic-power-coefficient = <361>; };
++&cpu10 { operating-points-v2 = <&w515x_opp2>; #cooling-cells = <2>; dynamic-power-coefficient = <450>; };
++&cpu11 { operating-points-v2 = <&w515x_opp2>; #cooling-cells = <2>; dynamic-power-coefficient = <450>; };
+ 
+ &ufs {
+ 	status = "okay";
+diff --git a/drivers/cpufreq/charlotte-cpufreq.c b/drivers/cpufreq/charlotte-cpufreq.c
+index 6f55e655d..3d6cd5113 100644
+--- a/drivers/cpufreq/charlotte-cpufreq.c
++++ b/drivers/cpufreq/charlotte-cpufreq.c
+@@ -381,6 +381,7 @@ static struct cpufreq_driver charlotte_cpufreq_driver = {
+ 	.exit = charlotte_cpufreq_exit,
+ 	.online = charlotte_cpufreq_online,
+ 	.offline = charlotte_cpufreq_offline,
++	.register_em = cpufreq_register_em_with_opp,
+ 	.name = "charlotte-hv",
+ 	.suspend = cpufreq_generic_suspend,
+ };
+diff --git a/drivers/cpufreq/cpufreq-dt-platdev.c b/drivers/cpufreq/cpufreq-dt-platdev.c
+index 47dd76acd..32fea450f 100644
+--- a/drivers/cpufreq/cpufreq-dt-platdev.c
++++ b/drivers/cpufreq/cpufreq-dt-platdev.c
+@@ -128,6 +128,8 @@ static const struct of_device_id blocklist[] __initconst = {
+ 	{ .compatible = "fsl,imx8mn", },
+ 	{ .compatible = "fsl,imx8mp", },
+ 
++	{ .compatible = "hisilicon,charlotte", },
++
+ 	{ .compatible = "marvell,armadaxp", },
+ 
+ 	{ .compatible = "mediatek,mt2701", },
+-- 
+2.56.1
+

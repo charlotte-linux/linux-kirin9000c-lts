@@ -1,0 +1,79 @@
+From b02fe03f96181938da5b09c6b4cb63344d722e6b Mon Sep 17 00:00:00 2001
+From: meanlint <78640376+meanlint@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 10:50:28 +0800
+Subject: [PATCH 62/62] ASoC: hisilicon: charlotte-asp: track DMAC errors in
+ diag and quiet probe noise
+
+---
+ sound/soc/hisilicon/charlotte-asp.c | 27 ++++++++++++++++++++++-----
+ 1 file changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/sound/soc/hisilicon/charlotte-asp.c b/sound/soc/hisilicon/charlotte-asp.c
+index e3722a202..f8cb8a874 100644
+--- a/sound/soc/hisilicon/charlotte-asp.c
++++ b/sound/soc/hisilicon/charlotte-asp.c
+@@ -204,6 +204,8 @@ struct clt_asp {
+ 	struct mutex switch_lock;
+ 
+ 	struct clt_asp_stream *ch_stream[ASP_DMA_MAX_CH];
++	u32 dmac_tc_cnt[ASP_DMA_MAX_CH];
++	u32 dmac_err_cnt[ASP_DMA_MAX_CH];
+ 	bool intf2_hw_on;
+ 	bool intf3_hw_on;
+ 	int intf2_active_streams;
+@@ -436,7 +438,7 @@ static irqreturn_t clt_asp_dmac_irq(int irq, void *data)
+ 	struct snd_pcm_substream *notify[ASP_DMA_MAX_CH];
+ 	int n_notify = 0;
+ 	unsigned long flags;
+-	u32 stat, err1, err2, err3;
++	u32 stat, tc1, tc2, err1, err2, err3;
+ 	int ch;
+ 
+ 	spin_lock_irqsave(&asp->dmac_lock, flags);
+@@ -447,6 +449,8 @@ static irqreturn_t clt_asp_dmac_irq(int irq, void *data)
+ 		return IRQ_NONE;
+ 	}
+ 
++	tc1 = readl(asp->dmac + ASP_DMA_INT_TC1_AP);
++	tc2 = readl(asp->dmac + ASP_DMA_INT_TC2_AP);
+ 	err1 = readl(asp->dmac + ASP_DMA_INT_ERR1_AP);
+ 	err2 = readl(asp->dmac + ASP_DMA_INT_ERR2_AP);
+ 	err3 = readl(asp->dmac + ASP_DMA_INT_ERR3_AP);
+@@ -464,10 +468,15 @@ static irqreturn_t clt_asp_dmac_irq(int irq, void *data)
+ 		if (!(stat & m))
+ 			continue;
+ 
+-		if ((err1 | err2 | err3) & m)
+-			dev_warn_ratelimited(asp->dev,
+-					     "DMAC ch%d err: e1=%#x e2=%#x e3=%#x\n",
+-					     ch, err1, err2, err3);
++		if ((tc1 | tc2) & m)
++			asp->dmac_tc_cnt[ch]++;
++
++		if ((err1 | err2 | err3) & m) {
++			asp->dmac_err_cnt[ch]++;
++			dev_dbg_ratelimited(asp->dev,
++					    "DMAC ch%d err: e1=%#x e2=%#x e3=%#x\n",
++					    ch, err1, err2, err3);
++		}
+ 
+ 		st = asp->ch_stream[ch];
+ 		if (st && st->running && st->substream) {
+@@ -816,6 +825,14 @@ static ssize_t diag_show(struct device *dev, struct device_attribute *attr,
+ 			     readl(asp->dmac + ASP_DMA_CX_CURR_CNT0(CLT_INTF2_PB_CH)),
+ 			     readl(asp->dmac + ASP_DMA_CX_CURR_SRC(CLT_INTF2_PB_CH)),
+ 			     readl(asp->dmac + ASP_DMA_CX_CONFIG(CLT_INTF3_PB_CH)));
++	len += sysfs_emit_at(buf, len,
++			     "dmac_stats: ch0(tc=%u,err=%u) ch5(tc=%u,err=%u) ch9(tc=%u,err=%u)\n",
++			     asp->dmac_tc_cnt[CLT_INTF2_CP_CH],
++			     asp->dmac_err_cnt[CLT_INTF2_CP_CH],
++			     asp->dmac_tc_cnt[CLT_INTF2_PB_CH],
++			     asp->dmac_err_cnt[CLT_INTF2_PB_CH],
++			     asp->dmac_tc_cnt[CLT_INTF3_PB_CH],
++			     asp->dmac_err_cnt[CLT_INTF3_PB_CH]);
+ 	return len;
+ }
+ static DEVICE_ATTR_RO(diag);
+-- 
+2.56.1
+

@@ -16,8 +16,9 @@ CONFIG_PSTORE_PMSG=y
 CONFIG_PSTORE_COMPRESS=y
 # CONFIG_EFI_VARS_PSTORE is not set
 
-# Hardware deadman watchdog + software PSCI warm-reboot beacon
+# Hardware watchdog (/dev/watchdog0 + sysfs) and deadman/soft_reboot beacon
 CONFIG_CHARLOTTE_DEADMAN=y
+CONFIG_WATCHDOG_SYSFS=y
 
 # UART V500 (keep disabled without serial cable, matching verified GXDE-OS config)
 # CONFIG_SERIAL_UART_V500 is not set

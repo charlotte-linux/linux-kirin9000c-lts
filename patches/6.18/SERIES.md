@@ -63,6 +63,10 @@ Applies cleanly via `git am` on top of upstream `v6.18.68`.
 | `0056` | `regulator/asoc: charlotte: restore FF-A IP power domains and ASP audio hardware on S4 resume` | Local (Phase 4E/Hibernate) |
 | `0057` | `pci: charlotte: use kphy v1 init table and full rc0 oe/ie config` | Local (Phase 4E/Hibernate) |
 | `0058` | `ASoC: hisilicon: standardize charlotte audio as dual-card ALSA without external ACP` | Local (Phase 4F/Audio) |
+| `0059` | `thermal/platform/dts: charlotte: wire OF thermal cooling loop and probe EC hwmon channels` | Local (Phase 5/Std) |
+| `0060` | `cpufreq/dts: charlotte: block cpufreq-dt conflict and enable EAS Energy Model` | Local (Phase 5/Std) |
+| `0061` | `watchdog: charlotte-deadman: register standard Linux /dev/watchdog0 device` | Local (Phase 5/Std) |
+| `0062` | `ASoC: hisilicon: charlotte-asp: track DMAC errors in diag and quiet probe noise` | Local (Phase 5/Std) |
 
 Intentionally omitted from `GXDE-OS/linux-mainline-hisi-9000c`:
 - `0003` (`dss-power-probe` raw-SMC SError diagnostic; replaced by FF-A in Phase 1)
