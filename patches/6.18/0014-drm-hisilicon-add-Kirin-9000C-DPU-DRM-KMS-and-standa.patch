@@ -1,4 +1,4 @@
-From fbc0863db9c2ef623d35ac50568246d7b063c877 Mon Sep 17 00:00:00 2001
+From 35cce0e6cb8571c88da533b61b0d2a1108561d7b Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 16:34:54 +0800
 Subject: [PATCH] drm/hisilicon: add Kirin 9000C DPU DRM/KMS and standalone
@@ -14,9 +14,9 @@ Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
  drivers/gpu/drm/hisilicon/Makefile            |    1 +
  drivers/gpu/drm/hisilicon/charlotte/Kconfig   |   16 +
  drivers/gpu/drm/hisilicon/charlotte/Makefile  |    2 +
- .../hisilicon/charlotte/charlotte_dpu_drm.c   | 1695 +++++++++++++++++
- .../charlotte/charlotte_lt9611ux_bridge.c     |  488 +++++
- 6 files changed, 2203 insertions(+)
+ .../hisilicon/charlotte/charlotte_dpu_drm.c   | 1702 +++++++++++++++++
+ .../charlotte/charlotte_lt9611ux_bridge.c     |  494 +++++
+ 6 files changed, 2216 insertions(+)
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/Kconfig
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/Makefile
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
@@ -76,10 +76,10 @@ index 000000000..f5373bd0b
 +obj-$(CONFIG_DRM_HISI_CHARLOTTE) += charlotte_lt9611ux_bridge.o charlotte_dpu_drm.o
 diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
 new file mode 100644
-index 000000000..60719d154
+index 000000000..d7e802fe2
 --- /dev/null
 +++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
-@@ -0,0 +1,1695 @@
+@@ -0,0 +1,1702 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2020-2023 Huawei Technologies Co., Ltd. (DPU v700 / DKMD register reference)
@@ -1628,7 +1628,14 @@ index 000000000..60719d154
 +	}
 +
 +	drm_mode_config_reset(drm);
-+	if (dpu->bridge) {
++	/*
++	 * Only enable DRM hotplug helper when the attached bridge supports
++	 * interrupt-driven HPD (DRM_BRIDGE_OP_HPD). Polling-only passive
++	 * bridges such as LT9611UX must pause their on-chip MCU (0x80ee=0x01)
++	 * on every detect(), so 10-second polling can disrupt live HDMI output.
++	 * On-demand detect()/get_modes() still works at boot and via userspace.
++	 */
++	if (dpu->bridge && (dpu->bridge->ops & DRM_BRIDGE_OP_HPD)) {
 +		drm_kms_helper_poll_init(drm);
 +		dpu->poll_initialized = true;
 +	}
@@ -1777,10 +1784,10 @@ index 000000000..60719d154
 +MODULE_DESCRIPTION("HiSilicon Kirin 9000C DPU v700 Atomic DRM/KMS driver");
 diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
 new file mode 100644
-index 000000000..f4005232e
+index 000000000..ae50a5d48
 --- /dev/null
 +++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
-@@ -0,0 +1,488 @@
+@@ -0,0 +1,494 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2026 charlotte-linux contributors
@@ -1797,6 +1804,7 @@ index 000000000..f4005232e
 + *   - DPMS / s2idle / S4 HDMI TX TMDS blank/unblank via 0x80ee + 0x827f
 + */
 +
++#include <linux/delay.h>
 +#include <linux/i2c.h>
 +#include <linux/module.h>
 +#include <linux/mutex.h>
@@ -1894,6 +1902,7 @@ index 000000000..f4005232e
 +{
 +	(void)lt9611ux_write_byte(lt->client, 0xff, 0x80);
 +	(void)lt9611ux_write_byte(lt->client, 0xee, 0x00);
++	msleep(50);
 +}
 +
 +static void lt9611ux_set_output(struct charlotte_lt9611ux *lt, bool enable)
@@ -1927,15 +1936,17 @@ index 000000000..f4005232e
 +		 * on-chip MCU paused (0x80ee=0x01) so it does not immediately
 +		 * re-enable output while MIPI-DSI video remains active.
 +		 */
-+		if (lt9611ux_write_byte(lt->client, 0x7f, 0x00) == 0)
++		if (lt9611ux_write_byte(lt->client, 0x7f, 0x00) == 0) {
 +			lt->hdmi_blanked = true;
-+		else
++			dev_info(&lt->client->dev, "HDMI output blanked\n");
++		} else
 +			lt9611ux_ocm_release(lt);
 +	} else {
 +		val = lt->tx_saved ? lt->tx_saved : LT9611UX_TX_DEFAULT;
 +		(void)lt9611ux_write_byte(lt->client, 0x7f, val);
 +		lt9611ux_ocm_release(lt);
 +		lt->hdmi_blanked = false;
++		dev_info(&lt->client->dev, "HDMI output enabled\n");
 +	}
 +
 +out_unlock:
@@ -2023,6 +2034,8 @@ index 000000000..f4005232e
 +
 +	mutex_lock(&lt->lock);
 +	ret = lt9611ux_read_hpd_locked(lt, &connected);
++	if (ret == 0 && !connected)
++		ret = lt9611ux_read_hpd_locked(lt, &connected);
 +	mutex_unlock(&lt->lock);
 +
 +	if (ret)
