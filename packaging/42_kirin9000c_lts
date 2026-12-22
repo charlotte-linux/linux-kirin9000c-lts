@@ -72,7 +72,7 @@ menuentry '${title}' --unrestricted --class gnu-linux --class gnu --class os \$m
     insmod btrfs
     insmod ext2
     search --no-floppy --fs-uuid --set=root ${BOOT_UUID}
-    linux ${kpath} root=UUID=${ROOT_UUID} ${ROOTFLAGS} ${RESUME_ARG} ro kirin.keep_gop=1 console=tty0 quiet splash arm64.nopauth arm64.nobti arm64.nompam preempt=full pcie_aspm=off pcie_port_pm=off pstore.backend=ramoops ${SELINUX_ARG} ${KIRIN_EXTRA_CMDLINE}
+    linux ${kpath} root=UUID=${ROOT_UUID} ${ROOTFLAGS} ${RESUME_ARG} ro kirin.keep_gop=1 console=tty0 quiet splash arm64.nopauth arm64.nobti arm64.nompam preempt=full pcie_aspm=off pcie_port_pm=off usbcore.autosuspend=-1 pstore.backend=ramoops ${SELINUX_ARG} ${KIRIN_EXTRA_CMDLINE}
     devicetree ${dpath}
 EOF
     if [ -n "$ipath" ]; then

@@ -1,11 +1,12 @@
-From 33a4507d5c7e3a90d3dcce61f34728fe3e68d712 Mon Sep 17 00:00:00 2001
+From 09392bd385eb41b614bb309c0edefddf0845cee8 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 16:34:53 +0800
 Subject: [PATCH] usb: dwc3/xhci: add Kirin 9000C USB3 host and no-dma-mask
  quirk
 
-Add hisilicon,dwc3-usb compatible, no-dma-mask quirk, and ExitBootServices
-xHCI DMA quiescing safeguard for Kirin 9000C.
+Add hisilicon,dwc3-usb compatible, no-dma-mask quirk, ExitBootServices xHCI
+DMA quiescing safeguard, and xhci_irq() IMAN_IP fallback for level-triggered
+DWC3 IRQs on Kirin 9000C.
 
 Based-on: GXDE-OS/linux-mainline-hisi-9000c (meixu0 / cha2333 and contributors), patch 0021
 Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
@@ -15,8 +16,9 @@ Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
  drivers/usb/dwc3/dwc3-of-simple.c |  1 +
  drivers/usb/host/xhci-plat.c      | 47 ++++++++++++++++++++++++++++++-
  drivers/usb/host/xhci-plat.h      |  1 +
+ drivers/usb/host/xhci-ring.c      | 10 +++++--
  include/linux/usb/hcd.h           |  2 ++
- 6 files changed, 66 insertions(+), 4 deletions(-)
+ 7 files changed, 74 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/usb/core/hcd.c b/drivers/usb/core/hcd.c
 index 4f198351c..a62f836fe 100644
@@ -189,6 +191,27 @@ index 00751d851..51cefec94 100644
  	void (*plat_start)(struct usb_hcd *);
  	int (*init_quirk)(struct usb_hcd *);
  	int (*suspend_quirk)(struct usb_hcd *);
+diff --git a/drivers/usb/host/xhci-ring.c b/drivers/usb/host/xhci-ring.c
+index 071a0310d..19f6c3437 100644
+--- a/drivers/usb/host/xhci-ring.c
++++ b/drivers/usb/host/xhci-ring.c
+@@ -3250,8 +3250,14 @@ irqreturn_t xhci_irq(struct usb_hcd *hcd)
+ 	}
+ 
+ 	if (!(status & STS_EINT)) {
+-		ret = IRQ_NONE;
+-		goto out;
++		struct xhci_interrupter *ir = xhci->interrupters ?
++					      xhci->interrupters[0] : NULL;
++
++		if (!ir || !ir->ir_set ||
++		    !(readl(&ir->ir_set->iman) & IMAN_IP)) {
++			ret = IRQ_NONE;
++			goto out;
++		}
+ 	}
+ 
+ 	if (status & STS_HCE) {
 diff --git a/include/linux/usb/hcd.h b/include/linux/usb/hcd.h
 index ac95e7c89..96e4069a1 100644
 --- a/include/linux/usb/hcd.h
