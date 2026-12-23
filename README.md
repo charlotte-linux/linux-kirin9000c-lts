@@ -10,7 +10,7 @@
 
 | 子系统 | 状态 | 说明 |
 | :--- | :--- | :--- |
-| CPU / 调频 / KVM | 可用 | 12 核三丛集（418–1530 / 418–2150 / 1239–2487 MHz），`hw_vote` 调频 + Energy Model，`schedutil` / `sched_ext` |
+| CPU / 调频 / KVM | 可用 | 12 核三丛集（418–1530 / 418–2150 / 1239–2487 MHz），`hw_vote` 调频 + Energy Model，`schedutil` / `sched_ext`；已启用 `arm,armv8-pmuv3`（PPI 7）与 `KVM_CAP_ARM_PMU_V3`，实测原生 KVM 启动 Windows 11 ARM64 |
 | 板载显示（DPU v700 + HDMI） | 可用 | 原生 Atomic DRM/KMS（`hisi-dpu`），DACC cmdlist 零拷贝翻页，离屏 GEM 走 `drm_gem_shmem`（省下 CMA），动态 DSI0 CDPHY PLL 多分辨率/刷新率切换（50/60/75 Hz），独立 `charlotte-lt9611ux` `drm_bridge` 读取真实 EDID/HPD 并支持原生锁相及易失寄存器自动接管（不刷 Flash） |
 | GPU（Maleoon 910） | 可用 | 配合 [kirin9000c-hvgr-dkms](https://github.com/charlotte-linux/kirin9000c-hvgr-dkms) 与 [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)，支持 GLES 3.2 / Vulkan 1.2 / 279–750 MHz 调频与 OF thermal 温控 |
 | UFS 闪存 | 可用 | 三星 HUF-S 每核队列 + HS-G4，支持 Btrfs / ext4 与 S4 恢复 |
