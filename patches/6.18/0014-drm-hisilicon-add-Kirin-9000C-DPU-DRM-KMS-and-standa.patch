@@ -1,4 +1,4 @@
-From 35cce0e6cb8571c88da533b61b0d2a1108561d7b Mon Sep 17 00:00:00 2001
+From f3a4331b36f7e53300cd048961939a59803ad2b0 Mon Sep 17 00:00:00 2001
 From: meanlint <78640376+meanlint@users.noreply.github.com>
 Date: Mon, 21 Dec 2026 16:34:54 +0800
 Subject: [PATCH] drm/hisilicon: add Kirin 9000C DPU DRM/KMS and standalone
@@ -7,6 +7,12 @@ Subject: [PATCH] drm/hisilicon: add Kirin 9000C DPU DRM/KMS and standalone
 Add DPU v700 Atomic DRM/KMS driver (hisi-dpu) with shmem offscreen GEM (arm64
 PoC cache maintenance) and standalone LT9611UX MIPI-DSI to HDMI drm_bridge.
 
+Includes dynamic DSI0 CDPHY PLL mode switching with htotal-checked 1-port
+presets, LT9611UX native-OCM-first mode locking with automatic volatile
+PCR/PLL/AVI InfoFrame bypass (no SPI Flash writes) for fw=0x42 non-whitelisted
+modes (e.g. 1920x1080@75Hz, 1280x720@60Hz, 1920x1080@50Hz), and clean
+s2idle / S4 (.restore/.complete) sequencing.
+
 Reference: Huawei GPL-2.0 kernel sources (kernel_huawei_hepburn / android_kernel_huawei_allen)
 Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
 ---
@@ -14,9 +20,9 @@ Signed-off-by: meanlint <78640376+meanlint@users.noreply.github.com>
  drivers/gpu/drm/hisilicon/Makefile            |    1 +
  drivers/gpu/drm/hisilicon/charlotte/Kconfig   |   16 +
  drivers/gpu/drm/hisilicon/charlotte/Makefile  |    2 +
- .../hisilicon/charlotte/charlotte_dpu_drm.c   | 1702 +++++++++++++++++
- .../charlotte/charlotte_lt9611ux_bridge.c     |  494 +++++
- 6 files changed, 2216 insertions(+)
+ .../hisilicon/charlotte/charlotte_dpu_drm.c   | 2472 +++++++++++++++++
+ .../charlotte/charlotte_lt9611ux_bridge.c     |  992 +++++++
+ 6 files changed, 3484 insertions(+)
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/Kconfig
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/Makefile
  create mode 100644 drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
@@ -76,10 +82,10 @@ index 000000000..f5373bd0b
 +obj-$(CONFIG_DRM_HISI_CHARLOTTE) += charlotte_lt9611ux_bridge.o charlotte_dpu_drm.o
 diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
 new file mode 100644
-index 000000000..d7e802fe2
+index 000000000..0adbad043
 --- /dev/null
 +++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_dpu_drm.c
-@@ -0,0 +1,1702 @@
+@@ -0,0 +1,2472 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2020-2023 Huawei Technologies Co., Ltd. (DPU v700 / DKMD register reference)
@@ -166,13 +172,77 @@ index 000000000..d7e802fe2
 +#define DRM_IOCTL_HISI_GEM_CREATE \
 +	DRM_IOWR(DRM_COMMAND_BASE + DRM_HISI_GEM_CREATE, struct drm_hisi_gem_create)
 +
-+/* DPU v700 register offsets (relative to 0xe8800000) */
++/* DPU v700 DSI0 & CDPHY register offsets (relative to 0xe8800000) */
++#define DPU_DSI_PERIP_CHAR_CTRL		0x0000
++#define DPU_DSI_MODE_CTRL		0x0008
++#define DPU_DSI_POR_CTRL		0x0020
++#define DPU_DSI_CLK_DIV_CTRL		0x0024
++#define DPU_DSI_VIDEO_VCID		0x0030
++#define DPU_DSI_VIDEO_COLOR_FORMAT	0x0034
++#define DPU_DSI_VIDEO_POL_CTRL		0x0038
++#define DPU_DSI_VIDEO_MODE_LP_CMD_TIMING 0x003c
++#define DPU_DSI_CMD_MOD_CTRL		0x0044
++#define DPU_DSI_VIDEO_MODE_CTRL		0x0050
++#define DPU_DSI_VIDEO_PKT_LEN		0x0054
++#define DPU_DSI_VIDEO_HSA_NUM		0x0060
++#define DPU_DSI_VIDEO_HBP_NUM		0x0064
++#define DPU_DSI_VIDEO_HLINE_NUM		0x0068
++#define DPU_DSI_VIDEO_VSA_NUM		0x006c
++#define DPU_DSI_VIDEO_VBP_NUM		0x0070
++#define DPU_DSI_VIDEO_VFP_NUM		0x0074
++#define DPU_DSI_VIDEO_VACT_NUM		0x0078
++#define DPU_DSI_LP_CLK_CTRL		0x0080
++#define DPU_DSI_CLKLANE_TRANS_TIME	0x0084
++#define DPU_DSI_DATALANE_TRNAS_TIME	0x0088
++#define DPU_DSI_CDPHY_RST_CTRL		0x008c
++#define DPU_DSI_CDPHY_LANE_NUM		0x0090
++#define DPU_DSI_CDPHY_STATUS		0x009c
++#define DPU_DSI_CDPHY_TEST_CTRL_0	0x00a0
++#define DPU_DSI_CDPHY_TEST_CTRL_1	0x00a4
++#define DPU_DSI_CDPHY_MAX_RD_TIME	0x00d4
++#define DPU_DSI_CPHY_OR_DPHY		0x00dc
++#define DPU_DSI_TO_TIME_CTRL		0x00f0
++
 +#define DPU_DSI0_LDI_CTRL		0x0001b8
++#define DPU_DSI_LDI_CMD_MOD_CTRL	0x0001c0
 +#define DPU_DSI0_LDI_FRM_MSK		0x0001d4
++#define DPU_DSI_LDI_DPI0_HRZ_CTRL2	0x0001ec
++#define DPU_DSI_LDI_VRT_CTRL2		0x0001f0
++#define DPU_DSI_LDI_DPI0_HRZ_CTRL3	0x0001f4
 +#define DPU_DSI0_VSTATE			0x0001fc
 +#define DPU_DSI0_LDI_FRM_MSK_UP		0x000238
 +#define DPU_DSI0_CPU_ITF_INTS		0x000248
 +#define DPU_DSI0_CPU_ITF_INT_MSK	0x00024c
++
++/* CDPHY test code addresses (vendor soc_dpu_define.h) */
++#define CDPHY_TEST_CTRL_TESTEN_BIT	0x00010000U
++#define CDPHY_TST_PLL_POS_DIV		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x49)
++#define CDPHY_TST_PLL_FBK_DIV		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x4a)
++#define CDPHY_TST_PLL_UPT_CTRL		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x4b)
++#define CDPHY_TST_VREFSEL_VCM		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x5b)
++#define CDPHY_TST_CLK_PRE_DELAY		(CDPHY_TEST_CTRL_TESTEN_BIT + 0xb0)
++#define CDPHY_TST_CLK_POST_DELAY	(CDPHY_TEST_CTRL_TESTEN_BIT + 0xb1)
++#define CDPHY_TST_CLK_TLPX		(CDPHY_TEST_CTRL_TESTEN_BIT + 0xb2)
++#define CDPHY_TST_CLK_PREPARE		(CDPHY_TEST_CTRL_TESTEN_BIT + 0xb3)
++#define CDPHY_TST_CLK_ZERO		(CDPHY_TEST_CTRL_TESTEN_BIT + 0xb4)
++#define CDPHY_TST_CLK_TRAIL		(CDPHY_TEST_CTRL_TESTEN_BIT + 0xb5)
++#define CDPHY_TST_DATA_PRE_DELAY	(CDPHY_TEST_CTRL_TESTEN_BIT + 0x70)
++#define CDPHY_TST_DATA_POST_DELAY	(CDPHY_TEST_CTRL_TESTEN_BIT + 0x71)
++#define CDPHY_TST_DATA_TLPX		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x72)
++#define CDPHY_TST_DATA_PREPARE		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x73)
++#define CDPHY_TST_DATA_ZERO		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x74)
++#define CDPHY_TST_DATA_TRAIL		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x75)
++#define CDPHY_TST_LANE_TX_PROP		(CDPHY_TEST_CTRL_TESTEN_BIT + 0x77)
++
++#define CHARLOTTE_DSI_REF_CLK_HZ	38400000UL
++#define CHARLOTTE_DSI_MAX_TX_ESC_HZ	10000000UL
++#define CHARLOTTE_DSI_VCO_MIN_MHZ	2000U
++#define CHARLOTTE_DSI_LANES		4U
++#define CHARLOTTE_DSI_MAX_BANDWIDTH_BPS	8000000000ULL
++
++#define LDI_VSTATE_IDLE			BIT(0)
++#define LDI_VSTATE_VFP			BIT(4)
++#define LDI_VSTATE_V_WAIT_GPU		BIT(7)
 +
 +#define DSI_INT_FRM_END			BIT(1)
 +#define DSI_INT_VSYNC			BIT(4)
@@ -201,6 +271,8 @@ index 000000000..d7e802fe2
 +#define DPU_DBCU_MMU_ID_ATTR_NS_56	(DPU_DBCU_OFF + 0x0640)
 +
 +#define DPU_DPP0_REG_CTRL_DEBUG		(DPU_DPP0_OFF + 0x0064)
++#define DPU_ITF_CH0_IMG_SIZE		(DPU_ITF_CH0_OFF + 0x0000)
++#define DPU_ITF_CH0_REG_CTRL_FLUSH_EN	(DPU_ITF_CH0_OFF + 0x005c)
 +#define DPU_ITF_CH0_REG_CTRL_DEBUG	(DPU_ITF_CH0_OFF + 0x0060)
 +
 +#define DPU_DMC_CLK_SEL(s)		(DPU_DACC_DMC_OFF + 0x0400 + (s) * 0x400)
@@ -215,10 +287,16 @@ index 000000000..d7e802fe2
 +#define DM_CMDLIST_NEXT_ADDR_OFF	0x0004
 +#define DM_SCENE_LAYER_NUM_OFF		0x0058
 +#define DM_OV_IMG_WIDTH_OFF		0x0060
++#define DM_OV_BLAYER_ENDX_OFF		0x0064
++#define DM_OV_BLAYER_ENDY_OFF		0x0068
++#define DM_DPP_IN_IMG_WIDTH_OFF		0x0140
++#define DM_DPP_OUT_IMG_WIDTH_OFF	0x0144
++#define DM_ITF_IN_IMG_WIDTH_OFF		0x0190
 +#define DM_LAYER_BASE(ln)		(0x01a0 + 0x80 * (ln))
 +#define DM_LAYER_HEIGHT_OFF(ln)		(DM_LAYER_BASE(ln) + 0x00)
 +#define DM_LAYER_DMA_SEL_OFF(ln)	(DM_LAYER_BASE(ln) + 0x0c)
 +#define DM_LAYER_BOT_CROP_OFF(ln)	(DM_LAYER_BASE(ln) + 0x14)
++#define DM_LAYER_OV_ENDY_OFF(ln)	(DM_LAYER_BASE(ln) + 0x24)
 +#define DM_LAYER_START_ADDR3_H_OFF(ln)	(DM_LAYER_BASE(ln) + 0x3c)
 +#define DM_LAYER_START_ADDR0_L_OFF(ln)	(DM_LAYER_BASE(ln) + 0x40)
 +#define DM_LAYER_STRIDE0_OFF(ln)	(DM_LAYER_BASE(ln) + 0x50)
@@ -246,6 +324,83 @@ index 000000000..d7e802fe2
 +static bool shmem_offscreen = true;
 +module_param(shmem_offscreen, bool, 0644);
 +MODULE_PARM_DESC(shmem_offscreen, "Allocate render-node offscreen GEM buffers from shmem instead of CMA");
++
++static bool dynamic_modeset = true;
++module_param(dynamic_modeset, bool, 0644);
++MODULE_PARM_DESC(dynamic_modeset, "Enable dynamic DSI0 CDPHY PLL refresh-rate switching (Stage 1)");
++
++struct charlotte_dsi_snap {
++	u32 mode_ctrl;
++	u32 por_ctrl;
++	u32 clk_div_ctrl;
++	u32 video_vcid;
++	u32 video_color_fmt;
++	u32 video_pol_ctrl;
++	u32 video_lp_cmd_timing;
++	u32 video_mode_ctrl;
++	u32 video_pkt_len;
++	u32 video_hsa;
++	u32 video_hbp;
++	u32 video_hline;
++	u32 video_vsa;
++	u32 video_vbp;
++	u32 video_vfp;
++	u32 video_vact;
++	u32 lp_clk_ctrl;
++	u32 clklane_trans_time;
++	u32 datalane_trans_time;
++	u32 cdphy_rst_ctrl;
++	u32 cdphy_lane_num;
++	u32 cdphy_status;
++	u32 cphy_or_dphy;
++	u32 to_time_ctrl;
++	u32 ldi_ctrl;
++	u32 cmd_mod_ctrl;
++	u32 ldi_cmd_mod_ctrl;
++	u32 ldi_frm_msk;
++	u32 ldi_hrz_ctrl2;
++	u32 ldi_vrt_ctrl2;
++	u32 ldi_hrz_ctrl3;
++};
++
++struct charlotte_dsi_cfg {
++	u32 dsi_bit_clk_mhz;
++	u64 lane_clock_hz;
++	u64 lane_byte_clk_hz;
++	u32 rg_pll_prediv;
++	u32 rg_pll_posdiv;
++	u32 rg_pll_fbkdiv;
++	u32 rg_vrefsel_vcm;
++	u32 clk_division;
++
++	u32 clk_pre_delay;
++	u32 clk_post_delay;
++	u32 clk_t_lpx;
++	u32 clk_t_hs_prepare;
++	u32 clk_t_hs_zero;
++	u32 clk_t_hs_trial;
++	u32 data_pre_delay;
++	u32 data_post_delay;
++	u32 data_t_lpx;
++	u32 data_t_hs_prepare;
++	u32 data_t_hs_zero;
++	u32 data_t_hs_trial;
++	u32 clk_lane_lp2hs_time;
++	u32 clk_lane_hs2lp_time;
++	u32 data_lane_lp2hs_time;
++	u32 data_lane_hs2lp_time;
++	u32 phy_stop_wait_time;
++
++	u32 hsa;
++	u32 hbp;
++	u32 hline_time;
++	u32 dpi_hsize;
++	u32 width;
++	u32 vsa;
++	u32 vbp;
++	u32 vfp;
++	u32 vactive;
++};
 +
 +enum charlotte_flip_mode {
 +	FLIP_MODE_VACT0 = 0,
@@ -317,6 +472,14 @@ index 000000000..d7e802fe2
 +	u32 snap_dm0_l0_addrh;
 +	u32 snap_dm0_l0_addrl;
 +	u32 snap_dm0_l0_stride;
++	u32 snap_itf_img_size;
++	struct charlotte_dsi_snap dsi_snap;
++	struct drm_display_mode active_mode;
++	u32 active_width;
++	u32 active_height;
++	u32 last_disable_vstate;
++	bool dsi_reconfigured;
++	bool dsi_disabled;
 +	bool irq_requested;
 +
 +	spinlock_t irq_lock;
@@ -755,15 +918,23 @@ index 000000000..d7e802fe2
 +}
 +
 +static void charlotte_dpu_hw_flip_raw(struct charlotte_dpu *dpu,
-+				      dma_addr_t paddr, u32 stride, u32 fourcc)
++				      dma_addr_t paddr, u32 stride, u32 fourcc,
++				      u32 width, u32 height)
 +{
-+	u32 slot, fmt, dma_sel, bot_crop, addrh;
++	u32 slot, fmt, dma_sel, bot_crop, addrh, w, h, w1, h1, wh, hw;
 +	struct charlotte_cmd_header *hdr;
 +	unsigned long flags;
 +	u32 *payload;
 +
 +	if (!dpu->cmdlist_ready || !paddr)
 +		return;
++
++	w = width ? width : (dpu->active_width ? dpu->active_width : dpu->gop_width);
++	h = height ? height : (dpu->active_height ? dpu->active_height : dpu->gop_height);
++	w1 = w - 1;
++	h1 = h - 1;
++	wh = (w1 << 16) | h1;
++	hw = (h1 << 16) | w1;
 +
 +	/*
 +	 * Match vendor video_panel_wait_vactive(): avoid programming
@@ -803,6 +974,15 @@ index 000000000..d7e802fe2
 +	payload[DM_CMDLIST_H_ADDR_OFF / 4] = 0;
 +	payload[DM_CMDLIST_NEXT_ADDR_OFF / 4] = lower_32_bits(dpu->cmd_dma[slot]);
 +
++	payload[DM_OV_IMG_WIDTH_OFF / 4] = wh;
++	payload[DM_OV_BLAYER_ENDX_OFF / 4] = w1 << 16;
++	payload[DM_OV_BLAYER_ENDY_OFF / 4] = h1 << 16;
++	payload[DM_DPP_IN_IMG_WIDTH_OFF / 4] = wh;
++	payload[DM_DPP_OUT_IMG_WIDTH_OFF / 4] = wh;
++	payload[DM_ITF_IN_IMG_WIDTH_OFF / 4] = wh;
++	payload[DM_LAYER_HEIGHT_OFF(0) / 4] = hw;
++	payload[DM_LAYER_OV_ENDY_OFF(0) / 4] = hw;
++
 +	fmt = drm_fmt_to_sdma(fourcc);
 +	dma_sel = payload[DM_LAYER_DMA_SEL_OFF(0) / 4];
 +	dma_sel = (dma_sel & ~0x0000ff00U) | (fmt << 8);
@@ -836,7 +1016,8 @@ index 000000000..d7e802fe2
 +{
 +	u32 fourcc = fb->format ? fb->format->format : DRM_FORMAT_XRGB8888;
 +
-+	charlotte_dpu_hw_flip_raw(dpu, paddr, fb->pitches[0], fourcc);
++	charlotte_dpu_hw_flip_raw(dpu, paddr, fb->pitches[0], fourcc,
++				  fb->width, fb->height);
 +}
 +
 +static void charlotte_dpu_plane_atomic_update(struct drm_plane *plane,
@@ -961,23 +1142,479 @@ index 000000000..d7e802fe2
 +	struct charlotte_dpu *dpu = to_charlotte_dpu(crtc->dev);
 +	int vrefresh = drm_mode_vrefresh(mode);
 +
-+	/*
-+	 * UEFI configures DSI0 + external bridge PLL/PHY for the active GOP
-+	 * timing (e.g. 1920x1080@60). Restrict modes to the active scanout
-+	 * geometry while still exposing full EDID & physical dimensions.
-+	 */
-+	if (mode->hdisplay != dpu->gop_width ||
-+	    mode->vdisplay != dpu->gop_height)
-+		return MODE_BAD;
-+	if (vrefresh < 59 || vrefresh > 61)
++	if (mode->flags & DRM_MODE_FLAG_INTERLACE)
++		return MODE_NO_INTERLACE;
++	if (mode->clock <= 0 || mode->htotal == 0 || mode->vtotal == 0)
 +		return MODE_BAD;
 +
++	/*
++	 * Stage 2: allow progressive modes up to 3840x2160 within DSI 4-lane
++	 * bandwidth when dynamic_modeset is enabled.
++	 */
++	if (!dynamic_modeset) {
++		if (mode->hdisplay != dpu->gop_width ||
++		    mode->vdisplay != dpu->gop_height)
++			return MODE_BAD;
++		if (vrefresh < 59 || vrefresh > 61)
++			return MODE_BAD;
++		return MODE_OK;
++	}
++
++	if (mode->hdisplay < 640 || mode->hdisplay > 3840 || (mode->hdisplay & 1))
++		return MODE_BAD;
++	if (mode->vdisplay < 480 || mode->vdisplay > 2160 || (mode->vdisplay & 1))
++		return MODE_BAD;
++	if (vrefresh < 24 || vrefresh > 120)
++		return MODE_BAD;
++
++	if ((u64)mode->htotal * mode->vtotal * (u64)vrefresh * 24ULL >
++	    CHARLOTTE_DSI_MAX_BANDWIDTH_BPS)
++		return MODE_CLOCK_HIGH;
++
 +	return MODE_OK;
++}
++
++static void charlotte_dsi_phy_test_write(struct charlotte_dpu *dpu,
++					 u32 test_addr, u32 test_param)
++{
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_1, test_addr);
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_0, 0x00000002);
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_0, 0x00000000);
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_1, test_param);
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_0, 0x00000002);
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_0, 0x00000000);
++}
++
++static void charlotte_dsi_update_bits(struct charlotte_dpu *dpu, u32 off,
++				      u32 mask, u32 val)
++{
++	u32 reg = dpu_readl(dpu, off);
++
++	reg = (reg & ~mask) | (val & mask);
++	dpu_writel(dpu, off, reg);
++}
++
++static bool charlotte_dsi_wait_status(struct charlotte_dpu *dpu, u32 expected,
++				      unsigned int timeout_ms, u32 *out_val)
++{
++	unsigned long deadline = jiffies + msecs_to_jiffies(timeout_ms);
++	u32 val = 0;
++
++	do {
++		val = dpu_readl(dpu, DPU_DSI_CDPHY_STATUS);
++		if ((val & expected) == expected) {
++			if (out_val)
++				*out_val = val;
++			return true;
++		}
++		usleep_range(50, 150);
++	} while (time_before(jiffies, deadline));
++
++	if (out_val)
++		*out_val = val;
++	return false;
++}
++
++struct charlotte_dsi_preset {
++	u16 width;
++	u16 height;
++	u32 htotal;
++	u32 clock_khz;
++	u32 bit_clk_mhz;
++	u32 hsa;
++	u32 hbp;
++	u32 hline_time;
++	u32 vsa;
++	u32 vbp;
++	u32 vfp;
++};
++
++/* Verified 1-port LT9611UX presets extracted from Kylin 5.10 mipi2hdmi_port_config_table */
++static const struct charlotte_dsi_preset charlotte_dsi_1port_presets[] = {
++	{ 2560, 1440, 2720, 241500, 768,  24,  60, 2160, 5, 34, 2 },
++	{ 1920, 1200, 2080, 154000, 599, 150, 252, 1944, 6, 36, 3 },
++	{ 1920, 1080, 2200, 148500, 448,  33, 111, 1652, 5, 36, 4 },
++	{ 1680, 1050, 1840, 119000, 444, 133, 211, 1698, 6, 30, 3 },
++	{ 1600,  900, 1800, 108000, 328,  60,  72, 1352, 3, 96, 1 },
++	{ 1280, 1024, 1688, 135000, 600, 108, 186, 1880, 3, 38, 1 },
++	{ 1280, 1024, 1688, 108000, 326,  85, 186, 1275, 3, 38, 1 },
++	{ 1152,  864, 1600, 108000, 601,  96, 192, 2250, 3, 32, 1 },
++	{ 1024,  768, 1312,  78750, 599,  72, 132, 2495, 3, 28, 1 },
++	{ 1024,  768, 1344,  65000, 198, 102, 120, 1020, 6, 29, 3 },
++	{  720,  480,  858,  27027, 173,  47,  45, 1370, 6, 30, 9 },
++};
++
++static const struct charlotte_dsi_preset *
++charlotte_dsi_find_preset(const struct drm_display_mode *mode,
++			  u32 vsync, u32 vbp, u32 vfp)
++{
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(charlotte_dsi_1port_presets); i++) {
++		const struct charlotte_dsi_preset *p = &charlotte_dsi_1port_presets[i];
++
++		if (mode->hdisplay == p->width &&
++		    mode->vdisplay == p->height &&
++		    abs((int)mode->htotal - (int)p->htotal) <= 8 &&
++		    abs(mode->clock - (int)p->clock_khz) <= 50 &&
++		    vsync == p->vsa && vbp == p->vbp && vfp == p->vfp)
++			return p;
++	}
++	return NULL;
++}
++
++static void charlotte_dsi_calc_mode(const struct drm_display_mode *mode,
++				    struct charlotte_dsi_cfg *cfg)
++{
++	const struct charlotte_dsi_preset *preset;
++	const u32 lanes = CHARLOTTE_DSI_LANES;
++	u32 hline_init, target_mhz, best_pos = 0, best_fbk = 191;
++	u32 best_err = UINT_MAX;
++	u32 hsync = mode->hsync_end - mode->hsync_start;
++	u32 hbp = mode->htotal - mode->hsync_end;
++	u32 hfp = mode->hsync_start - mode->hdisplay;
++	u32 vsync = mode->vsync_end - mode->vsync_start;
++	u32 vbp = mode->vtotal - mode->vsync_end;
++	u32 vfp = mode->vsync_start - mode->vdisplay;
++	u32 v_h, hfp_min, hfp_time, bit_clk_mhz, pos, fbk;
++	u64 vco_clk_mhz, lane_clock_hz, real_fps_mhz;
++	u32 accuracy = 10, ui, unit_byte, clk_post, clk_pre, clk_exit;
++	u32 clk_pre_delay, clk_t_hs_prep, clk_t_hs_trial, clk_t_lpx, clk_t_hs_zero;
++	u32 data_post_delay, data_t_hs_prep, data_t_hs_trial, data_t_lpx, data_t_hs_zero;
++	u32 prep1, prep2, dpi_hsize, hsa_c, hbp_c, rem_hbp;
++
++	memset(cfg, 0, sizeof(*cfg));
++
++	preset = charlotte_dsi_find_preset(mode, vsync, vbp, vfp);
++	if (preset) {
++		bit_clk_mhz = preset->bit_clk_mhz;
++	} else {
++		/*
++		 * Match vendor Kylin 5.10 panel_info_auto_config() for 4-lane D-PHY RGB888:
++		 * literal target factor is 500000 (0x7a120) with 2.4 MHz byte-clk unit so
++		 * 1080p60 selects pos=3 fbk=191 -> bit_clk=459 MHz (lane_clock=916.8 Mbps).
++		 */
++		hline_init = (mode->htotal / lanes) * 3U + 50U;
++		v_h = (u32)mode->vtotal * hline_init;
++		target_mhz = (u32)div_u64((u64)mode->clock * 500000ULL,
++					  (u64)mode->htotal * mode->vtotal);
++
++		for (pos = 5; ; pos--) {
++			for (fbk = 105; fbk <= 209; fbk++) {
++				u64 lbc = (2400000ULL >> pos) * fbk;
++				u32 ach = (u32)div_u64(lbc * 1000ULL, v_h);
++				u32 err = (ach > target_mhz) ? (ach - target_mhz) : (target_mhz - ach);
++
++				if (err <= best_err) {
++					best_err = err;
++					best_pos = pos;
++					best_fbk = fbk;
++				}
++			}
++			if (pos == 0)
++				break;
++		}
++
++		/* Compute dsi_bit_clk = ceil(fbk * 384 / ((1<<pos) * 20)) MHz */
++		bit_clk_mhz = DIV_ROUND_UP(best_fbk * 384U, (1U << best_pos) * 20U);
++	}
++	cfg->dsi_bit_clk_mhz = bit_clk_mhz;
++
++	/* Follow mipi_dsi_pll_dphy_config() (hepburn mipi_cdphy_utils.c) */
++	cfg->rg_pll_prediv = 1;
++	pos = 0;
++	vco_clk_mhz = (u64)bit_clk_mhz * 2ULL;
++	while ((vco_clk_mhz <= CHARLOTTE_DSI_VCO_MIN_MHZ) && (pos < 5)) {
++		pos++;
++		vco_clk_mhz = (u64)bit_clk_mhz * 2ULL * (1ULL << pos);
++	}
++	cfg->rg_pll_posdiv = pos;
++	cfg->rg_pll_fbkdiv = (u32)div_u64(vco_clk_mhz * 1000000ULL *
++					  (1U << cfg->rg_pll_prediv),
++					  CHARLOTTE_DSI_REF_CLK_HZ);
++	lane_clock_hz = div_u64((u64)cfg->rg_pll_fbkdiv *
++				(CHARLOTTE_DSI_REF_CLK_HZ >> cfg->rg_pll_prediv),
++				(1U << cfg->rg_pll_posdiv));
++	cfg->lane_clock_hz = lane_clock_hz;
++	cfg->lane_byte_clk_hz = lane_clock_hz / 8ULL;
++	cfg->rg_vrefsel_vcm = 0x30;
++
++	/* Horizontal timings in lane byte clock cycles */
++	dpi_hsize = DIV_ROUND_UP(mode->hdisplay * 3U + 6U, lanes);
++	if (dpi_hsize & 1U)
++		dpi_hsize++;
++
++	cfg->dpi_hsize = dpi_hsize;
++	cfg->width = mode->hdisplay;
++	cfg->vsa = vsync;
++	cfg->vbp = vbp;
++	cfg->vfp = vfp;
++	cfg->vactive = mode->vdisplay;
++
++	if (preset) {
++		cfg->hsa = preset->hsa;
++		cfg->hbp = preset->hbp;
++		cfg->hline_time = preset->hline_time;
++	} else {
++		hsa_c = (hsync / lanes) * 3U;
++		hbp_c = (hbp / lanes) * 3U;
++
++		/* Refine hline_time to match the real pixel clock rate on the achieved lane_byte_clk */
++		real_fps_mhz = div_u64((u64)mode->clock * 1000000ULL,
++				       (u64)mode->htotal * mode->vtotal);
++		if (real_fps_mhz == 0)
++			real_fps_mhz = 60000ULL;
++		cfg->hline_time = (u32)DIV_ROUND_CLOSEST_ULL(cfg->lane_byte_clk_hz * 1000ULL,
++							     (u64)mode->vtotal * real_fps_mhz);
++
++		hfp_min = lanes * 150U; /* 600ns floor in 1000/4 units matching 5.10 */
++		cfg->hsa = hsa_c;
++		cfg->hbp = hbp_c;
++
++		rem_hbp = (cfg->hline_time > dpi_hsize + hsa_c + hbp_c) ?
++			  (cfg->hline_time - dpi_hsize - hsa_c - hbp_c) : 0;
++		hfp_time = (u32)div_u64((u64)rem_hbp * 8000ULL,
++					max_t(u32, (u32)(lane_clock_hz / 1000000ULL), 1U));
++		if (hfp_time < hfp_min) {
++			u32 hfp_cyc = (u32)div_u64((u64)hfp_min * (lane_clock_hz / 1000000ULL), 8000ULL);
++			u32 avail = rem_hbp + hbp_c;
++
++			if (avail > hfp_cyc + 2U) {
++				cfg->hbp = avail - hfp_cyc - 2U;
++			} else {
++				cfg->hsa = (cfg->hline_time > hfp_cyc + 7U) ?
++					   (cfg->hline_time - hfp_cyc - 7U) : hsa_c;
++				cfg->hbp = 5U;
++			}
++		}
++	}
++	(void)hfp;
++
++	/* D-PHY Spec v1.2 lane timings (hepburn mipi_dsi_clk_data_lane_dphy_config) */
++	ui = (u32)div64_u64(10ULL * 1000000000ULL * accuracy, lane_clock_hz);
++	unit_byte = 8U * ui;
++	clk_post = 600U * accuracy + 52U * ui + unit_byte;
++	clk_pre = 8U * ui + unit_byte;
++	clk_exit = 1100U * accuracy;
++	clk_pre_delay = 0;
++	clk_t_hs_trial = 600U * accuracy + 3U * unit_byte;
++	clk_t_hs_prep = 660U * accuracy;
++	data_post_delay = 0;
++	data_t_hs_trial = max(600U * accuracy + 4U * ui, 8U * ui) + 8U * ui + 3U * unit_byte;
++
++	prep1 = 400U * accuracy + 4U * ui + 35U * ui;
++	prep2 = 850U * accuracy + 6U * ui - 8U * ui;
++	data_t_hs_prep = min(prep1, prep2);
++
++	clk_t_lpx = 2010U * accuracy - clk_t_hs_prep;
++	clk_t_hs_zero = 3000U * accuracy + 3U * unit_byte - clk_t_hs_prep;
++	data_t_lpx = 2010U * accuracy - data_t_hs_prep;
++	data_t_hs_zero = 1450U * accuracy + 10U * ui + 3U * unit_byte - data_t_hs_prep;
++
++	cfg->clk_pre_delay = DIV_ROUND_UP(clk_pre_delay, unit_byte);
++	cfg->clk_t_hs_prepare = DIV_ROUND_UP(clk_t_hs_prep, unit_byte);
++	cfg->clk_t_lpx = DIV_ROUND_UP(clk_t_lpx, unit_byte);
++	cfg->clk_t_hs_zero = DIV_ROUND_UP(clk_t_hs_zero, unit_byte);
++	cfg->clk_t_hs_trial = DIV_ROUND_UP(clk_t_hs_trial, unit_byte);
++
++	cfg->data_post_delay = DIV_ROUND_UP(data_post_delay, unit_byte);
++	cfg->data_t_hs_prepare = DIV_ROUND_UP(data_t_hs_prep, unit_byte);
++	cfg->data_t_lpx = DIV_ROUND_UP(data_t_lpx, unit_byte);
++	cfg->data_t_hs_zero = DIV_ROUND_UP(data_t_hs_zero, unit_byte);
++	cfg->data_t_hs_trial = DIV_ROUND_UP(data_t_hs_trial, unit_byte);
++
++	cfg->clk_post_delay = cfg->data_t_hs_trial + DIV_ROUND_UP(clk_post, unit_byte);
++	cfg->data_pre_delay = cfg->clk_pre_delay + 2U + cfg->clk_t_lpx +
++			      cfg->clk_t_hs_prepare + cfg->clk_t_hs_zero + 8U +
++			      DIV_ROUND_UP(clk_pre, unit_byte);
++
++	cfg->clk_lane_lp2hs_time = cfg->clk_pre_delay + cfg->clk_t_lpx +
++				   cfg->clk_t_hs_prepare + cfg->clk_t_hs_zero + 12U;
++	cfg->clk_lane_hs2lp_time = cfg->clk_t_hs_trial + cfg->clk_post_delay + 12U;
++	cfg->data_lane_lp2hs_time = (cfg->data_pre_delay + 5U) + cfg->data_t_lpx +
++				    cfg->data_t_hs_prepare + cfg->data_t_hs_zero + 7U;
++	cfg->data_lane_hs2lp_time = cfg->data_t_hs_trial + 13U;
++	cfg->phy_stop_wait_time = (cfg->clk_post_delay + 4U) + cfg->clk_t_hs_trial +
++				  DIV_ROUND_UP(clk_exit, unit_byte) -
++				  (cfg->data_post_delay + 4U + cfg->data_t_hs_trial) + 3U;
++
++	cfg->clk_division = DIV_ROUND_UP(cfg->lane_byte_clk_hz / 2ULL,
++					 CHARLOTTE_DSI_MAX_TX_ESC_HZ);
++	if (cfg->clk_division == 0)
++		cfg->clk_division = 1;
++}
++
++static inline u32 dphy_red(u32 v)
++{
++	return v > 0 ? v - 1U : 0U;
++}
++
++static u32 charlotte_dpu_dsi_disable(struct charlotte_dpu *dpu)
++{
++	unsigned long deadline;
++	u32 vstate = 0;
++
++	if (dpu->dsi_disabled)
++		return 0;
++
++	/* 1. Disable LDI and wait for idle / VFP window */
++	charlotte_dsi_update_bits(dpu, DPU_DSI0_LDI_CTRL, BIT(0), 0);
++	deadline = jiffies + msecs_to_jiffies(25);
++	do {
++		vstate = dpu_readl(dpu, DPU_DSI0_VSTATE) & 0xffffU;
++		if (vstate & (LDI_VSTATE_IDLE | LDI_VSTATE_VFP | LDI_VSTATE_V_WAIT_GPU))
++			break;
++		usleep_range(50, 150);
++	} while (time_before(jiffies, deadline));
++
++	/* 2. Stop DSI (matching Kylin 5.10 mipi_dsi_off_sub, offset 0x0044) */
++	charlotte_dsi_update_bits(dpu, DPU_DSI_MODE_CTRL, BIT(0), BIT(0));
++	charlotte_dsi_update_bits(dpu, DPU_DSI_CMD_MOD_CTRL, 0x010f7f00U, 0x010f7f00U);
++	charlotte_dsi_update_bits(dpu, DPU_DSI_LP_CLK_CTRL, BIT(0), 0);
++	udelay(10);
++	charlotte_dsi_update_bits(dpu, DPU_DSI_CDPHY_RST_CTRL, 0x7U, 0);
++
++	dpu->dsi_disabled = true;
++	dpu->last_disable_vstate = vstate;
++	return vstate;
++}
++
++static void charlotte_dpu_dsi_reconfig(struct charlotte_dpu *dpu,
++				       const struct drm_display_mode *mode)
++{
++	struct charlotte_dsi_cfg cfg;
++	u32 vstate = dpu->last_disable_vstate, phy_status = 0, i, addr;
++	bool lock_ok, stop_ok;
++
++	charlotte_dsi_calc_mode(mode, &cfg);
++
++	if (!dpu->dsi_disabled)
++		vstate = charlotte_dpu_dsi_disable(dpu);
++
++	/* 3. Program CDPHY PLL & D-PHY v1.2 lane timings */
++	dpu_writel(dpu, DPU_DSI_CDPHY_LANE_NUM,
++		   ((cfg.phy_stop_wait_time & 0xffU) << 8) | (CHARLOTTE_DSI_LANES - 1U));
++	dpu_writel(dpu, DPU_DSI_CLK_DIV_CTRL,
++		   (0x5U << 16) | ((cfg.clk_division & 0xffU) << 8) |
++		   (cfg.clk_division & 0xffU));
++
++	dpu_writel(dpu, DPU_DSI_CDPHY_RST_CTRL, 0);
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_0, 0);
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_0, 1);
++	dpu_writel(dpu, DPU_DSI_CDPHY_TEST_CTRL_0, 0);
++
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_PLL_POS_DIV,
++				     (cfg.rg_pll_posdiv << 4) | cfg.rg_pll_prediv);
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_PLL_FBK_DIV,
++				     cfg.rg_pll_fbkdiv & 0xffU);
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_VREFSEL_VCM, cfg.rg_vrefsel_vcm);
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_PLL_UPT_CTRL, 0x1);
++
++	for (i = 0; i <= CHARLOTTE_DSI_LANES; i++)
++		charlotte_dsi_phy_test_write(dpu, CDPHY_TST_LANE_TX_PROP + (i << 5), 0x43);
++
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_CLK_PRE_DELAY, dphy_red(cfg.clk_pre_delay));
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_CLK_POST_DELAY, dphy_red(cfg.clk_post_delay));
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_CLK_TLPX, dphy_red(cfg.clk_t_lpx));
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_CLK_PREPARE, dphy_red(cfg.clk_t_hs_prepare));
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_CLK_ZERO, dphy_red(cfg.clk_t_hs_zero));
++	charlotte_dsi_phy_test_write(dpu, CDPHY_TST_CLK_TRAIL, dphy_red(cfg.clk_t_hs_trial));
++
++	for (i = 0; i <= CHARLOTTE_DSI_LANES; i++) {
++		if (i == 2)
++			i++; /* lane0:0x60 lane1:0x80 lane2:0xc0 lane3:0xe0 */
++		addr = i << 5;
++		charlotte_dsi_phy_test_write(dpu, CDPHY_TST_DATA_PRE_DELAY + addr,
++					     dphy_red(cfg.data_pre_delay));
++		charlotte_dsi_phy_test_write(dpu, CDPHY_TST_DATA_POST_DELAY + addr,
++					     dphy_red(cfg.data_post_delay));
++		charlotte_dsi_phy_test_write(dpu, CDPHY_TST_DATA_TLPX + addr,
++					     dphy_red(cfg.data_t_lpx));
++		charlotte_dsi_phy_test_write(dpu, CDPHY_TST_DATA_PREPARE + addr,
++					     dphy_red(cfg.data_t_hs_prepare));
++		charlotte_dsi_phy_test_write(dpu, CDPHY_TST_DATA_ZERO + addr,
++					     dphy_red(cfg.data_t_hs_zero));
++		charlotte_dsi_phy_test_write(dpu, CDPHY_TST_DATA_TRAIL + addr,
++					     dphy_red(cfg.data_t_hs_trial));
++	}
++
++	dpu_writel(dpu, DPU_DSI_CDPHY_RST_CTRL, 0x0f);
++	lock_ok = charlotte_dsi_wait_status(dpu, BIT(0), 500, &phy_status);
++	stop_ok = charlotte_dsi_wait_status(dpu, BIT(4) | BIT(7) | BIT(9) | BIT(11),
++					    500, &phy_status);
++
++	/* 4. Program Video & LDI timing registers */
++	dpu_writel(dpu, DPU_DSI_VIDEO_PKT_LEN, cfg.width & 0x3fffU);
++	dpu_writel(dpu, DPU_DSI_VIDEO_HSA_NUM, cfg.hsa & 0xfffU);
++	dpu_writel(dpu, DPU_DSI_VIDEO_HBP_NUM, cfg.hbp & 0xfffU);
++	dpu_writel(dpu, DPU_DSI_VIDEO_HLINE_NUM, cfg.hline_time & 0x7fffU);
++	dpu_writel(dpu, DPU_DSI_VIDEO_VSA_NUM, cfg.vsa & 0xfffffU);
++	dpu_writel(dpu, DPU_DSI_VIDEO_VBP_NUM, cfg.vbp & 0xfffffU);
++	dpu_writel(dpu, DPU_DSI_VIDEO_VFP_NUM, cfg.vfp & 0xfffffU);
++	dpu_writel(dpu, DPU_DSI_VIDEO_VACT_NUM, cfg.vactive & 0xffffffU);
++
++	dpu_writel(dpu, DPU_DSI_CLKLANE_TRANS_TIME,
++		   ((cfg.clk_lane_hs2lp_time & 0x3ffU) << 16) |
++		   (cfg.clk_lane_lp2hs_time & 0x3ffU));
++	dpu_writel(dpu, DPU_DSI_DATALANE_TRNAS_TIME,
++		   ((cfg.data_lane_hs2lp_time & 0x3ffU) << 16) |
++		   (cfg.data_lane_lp2hs_time & 0x3ffU));
++
++	dpu_writel(dpu, DPU_DSI_LDI_DPI0_HRZ_CTRL2, dphy_red(cfg.width));
++	dpu_writel(dpu, DPU_DSI_LDI_DPI0_HRZ_CTRL3, dphy_red(cfg.dpi_hsize));
++	dpu_writel(dpu, DPU_DSI_LDI_VRT_CTRL2, dphy_red(cfg.vactive));
++	dpu_writel(dpu, DPU_ITF_CH0_IMG_SIZE,
++		   (dphy_red(cfg.vactive) << 16) | dphy_red(cfg.width));
++	dpu_writel(dpu, DPU_ITF_CH0_REG_CTRL_FLUSH_EN, 1);
++	charlotte_dsi_update_bits(dpu, DPU_DSI_POR_CTRL, BIT(0), BIT(0));
++
++	/*
++	 * 5. Restart DSI video mode (preserve UEFI LP_CLK_CTRL bit 1).
++	 * Do NOT clear DPU_DSI_CMD_MOD_CTRL (0x0044) bits 0x010f7f00: Kylin
++	 * 5.10 mipi_dsi_on_sub2() and DKMD only clear those for CMD panels,
++	 * never for VIDEO panels.
++	 */
++	charlotte_dsi_update_bits(dpu, DPU_DSI_MODE_CTRL, BIT(0), 0);
++	dpu_writel(dpu, DPU_DSI_LP_CLK_CTRL, dpu->dsi_snap.lp_clk_ctrl | 0x1U);
++
++	/* 6. Re-enable LDI */
++	charlotte_dsi_update_bits(dpu, DPU_DSI0_LDI_CTRL, BIT(0), BIT(0));
++	dpu->dsi_disabled = false;
++
++	dev_info(dpu->dev,
++		 "DSI0 reconfig %ux%u@%d: bit_clk=%uM lane=%lluMHz pll(pre=%u pos=%u fbk=%u) div=%u "
++		 "H(hsa=%u hbp=%u hline=%u dpi=%u) V(%u/%u/%u/%u) vstate=%#x status=%#x(lock=%d stop=%d)\n",
++		 mode->hdisplay, mode->vdisplay, drm_mode_vrefresh(mode),
++		 cfg.dsi_bit_clk_mhz,
++		 (unsigned long long)(cfg.lane_clock_hz / 1000000ULL),
++		 cfg.rg_pll_prediv, cfg.rg_pll_posdiv, cfg.rg_pll_fbkdiv,
++		 cfg.clk_division,
++		 cfg.hsa, cfg.hbp, cfg.hline_time, cfg.dpi_hsize,
++		 cfg.vsa, cfg.vbp, cfg.vfp, cfg.vactive,
++		 vstate, phy_status, lock_ok ? 1 : 0, stop_ok ? 1 : 0);
 +}
 +
 +static void charlotte_dpu_crtc_atomic_enable(struct drm_crtc *crtc,
 +					     struct drm_atomic_state *state)
 +{
++	struct charlotte_dpu *dpu = to_charlotte_dpu(crtc->dev);
++	const struct drm_display_mode *mode = &crtc->state->mode;
++	int vrefresh = drm_mode_vrefresh(mode);
++	bool is_uefi_mode = (mode->hdisplay == dpu->gop_width &&
++			     mode->vdisplay == dpu->gop_height &&
++			     vrefresh >= 59 && vrefresh <= 61);
++
++	if (dynamic_modeset && (dpu->dsi_disabled || dpu->dsi_reconfigured || !is_uefi_mode)) {
++		if (dpu->dsi_disabled || !dpu->dsi_reconfigured ||
++		    !drm_mode_equal(mode, &dpu->active_mode)) {
++			dpu->active_width = mode->hdisplay;
++			dpu->active_height = mode->vdisplay;
++			charlotte_dpu_dsi_reconfig(dpu, mode);
++			drm_mode_copy(&dpu->active_mode, mode);
++			dpu->dsi_reconfigured = true;
++		}
++	}
++
 +	drm_crtc_vblank_on(crtc);
 +}
 +
@@ -995,10 +1632,25 @@ index 000000000..d7e802fe2
 +	}
 +	spin_unlock_irqrestore(&crtc->dev->event_lock, flags);
 +	drm_crtc_vblank_off(crtc);
++
++	if (dynamic_modeset)
++		charlotte_dpu_dsi_disable(dpu);
++}
++
++static void charlotte_dpu_crtc_mode_set_nofb(struct drm_crtc *crtc)
++{
++	struct charlotte_dpu *dpu = to_charlotte_dpu(crtc->dev);
++	const struct drm_display_mode *mode = &crtc->state->mode;
++
++	if (mode->hdisplay && mode->vdisplay) {
++		dpu->active_width = mode->hdisplay;
++		dpu->active_height = mode->vdisplay;
++	}
 +}
 +
 +static const struct drm_crtc_helper_funcs charlotte_dpu_crtc_helper_funcs = {
 +	.mode_valid = charlotte_dpu_crtc_mode_valid,
++	.mode_set_nofb = charlotte_dpu_crtc_mode_set_nofb,
 +	.atomic_flush = charlotte_dpu_crtc_atomic_flush,
 +	.atomic_enable = charlotte_dpu_crtc_atomic_enable,
 +	.atomic_disable = charlotte_dpu_crtc_atomic_disable,
@@ -1259,6 +1911,92 @@ index 000000000..d7e802fe2
 +	return 0;
 +}
 +
++static int charlotte_dpu_timing_debugfs_show(struct seq_file *m, void *data)
++{
++	struct drm_debugfs_entry *entry = m->private;
++	struct charlotte_dpu *dpu = to_charlotte_dpu(entry->dev);
++	const struct charlotte_dsi_snap *s = &dpu->dsi_snap;
++	u32 i;
++
++	seq_printf(m, "dynamic_modeset=%d dsi_reconfigured=%d active=%ux%u@%d\n",
++		   dynamic_modeset ? 1 : 0, dpu->dsi_reconfigured ? 1 : 0,
++		   dpu->active_mode.hdisplay, dpu->active_mode.vdisplay,
++		   drm_mode_vrefresh(&dpu->active_mode));
++
++#define DUMP_DSI(name, off, field) \
++	seq_printf(m, "dsi.%-22s snap=%#010x live=%#010x\n", name, s->field, dpu_readl(dpu, off))
++
++	DUMP_DSI("mode_ctrl", DPU_DSI_MODE_CTRL, mode_ctrl);
++	DUMP_DSI("por_ctrl", DPU_DSI_POR_CTRL, por_ctrl);
++	DUMP_DSI("clk_div_ctrl", DPU_DSI_CLK_DIV_CTRL, clk_div_ctrl);
++	DUMP_DSI("video_vcid", DPU_DSI_VIDEO_VCID, video_vcid);
++	DUMP_DSI("video_color_fmt", DPU_DSI_VIDEO_COLOR_FORMAT, video_color_fmt);
++	DUMP_DSI("video_pol_ctrl", DPU_DSI_VIDEO_POL_CTRL, video_pol_ctrl);
++	DUMP_DSI("video_lp_cmd_timing", DPU_DSI_VIDEO_MODE_LP_CMD_TIMING, video_lp_cmd_timing);
++	DUMP_DSI("video_mode_ctrl", DPU_DSI_VIDEO_MODE_CTRL, video_mode_ctrl);
++	DUMP_DSI("video_pkt_len", DPU_DSI_VIDEO_PKT_LEN, video_pkt_len);
++	DUMP_DSI("video_hsa", DPU_DSI_VIDEO_HSA_NUM, video_hsa);
++	DUMP_DSI("video_hbp", DPU_DSI_VIDEO_HBP_NUM, video_hbp);
++	DUMP_DSI("video_hline", DPU_DSI_VIDEO_HLINE_NUM, video_hline);
++	DUMP_DSI("video_vsa", DPU_DSI_VIDEO_VSA_NUM, video_vsa);
++	DUMP_DSI("video_vbp", DPU_DSI_VIDEO_VBP_NUM, video_vbp);
++	DUMP_DSI("video_vfp", DPU_DSI_VIDEO_VFP_NUM, video_vfp);
++	DUMP_DSI("video_vact", DPU_DSI_VIDEO_VACT_NUM, video_vact);
++	DUMP_DSI("lp_clk_ctrl", DPU_DSI_LP_CLK_CTRL, lp_clk_ctrl);
++	DUMP_DSI("clklane_trans_time", DPU_DSI_CLKLANE_TRANS_TIME, clklane_trans_time);
++	DUMP_DSI("datalane_trans_time", DPU_DSI_DATALANE_TRNAS_TIME, datalane_trans_time);
++	DUMP_DSI("cdphy_rst_ctrl", DPU_DSI_CDPHY_RST_CTRL, cdphy_rst_ctrl);
++	DUMP_DSI("cdphy_lane_num", DPU_DSI_CDPHY_LANE_NUM, cdphy_lane_num);
++	DUMP_DSI("cdphy_status", DPU_DSI_CDPHY_STATUS, cdphy_status);
++	DUMP_DSI("cphy_or_dphy", DPU_DSI_CPHY_OR_DPHY, cphy_or_dphy);
++	DUMP_DSI("to_time_ctrl", DPU_DSI_TO_TIME_CTRL, to_time_ctrl);
++	DUMP_DSI("ldi_ctrl", DPU_DSI0_LDI_CTRL, ldi_ctrl);
++	DUMP_DSI("cmd_mod_ctrl", DPU_DSI_CMD_MOD_CTRL, cmd_mod_ctrl);
++	DUMP_DSI("ldi_cmd_mod_ctrl", DPU_DSI_LDI_CMD_MOD_CTRL, ldi_cmd_mod_ctrl);
++	DUMP_DSI("ldi_frm_msk", DPU_DSI0_LDI_FRM_MSK, ldi_frm_msk);
++	DUMP_DSI("ldi_hrz_ctrl2", DPU_DSI_LDI_DPI0_HRZ_CTRL2, ldi_hrz_ctrl2);
++	DUMP_DSI("ldi_vrt_ctrl2", DPU_DSI_LDI_VRT_CTRL2, ldi_vrt_ctrl2);
++	DUMP_DSI("ldi_hrz_ctrl3", DPU_DSI_LDI_DPI0_HRZ_CTRL3, ldi_hrz_ctrl3);
++#undef DUMP_DSI
++	seq_printf(m, "itf_ch0.%-18s snap=%#010x live=%#010x\n",
++		   "img_size", dpu->snap_itf_img_size,
++		   dpu_readl(dpu, DPU_ITF_CH0_IMG_SIZE));
++
++	seq_printf(m, "\nreg_cmd_buf items=%u:\n", dpu->reg_cmd_items);
++	if (dpu->reg_cmd_buf && dpu->reg_cmd_items) {
++		const u32 *items = (const u32 *)((const u8 *)dpu->reg_cmd_buf +
++						 sizeof(struct charlotte_cmd_header));
++		for (i = 0; i < dpu->reg_cmd_items; i++) {
++			u32 w0 = items[i * 4 + 0];
++			u32 addr0 = (w0 & 0x3ffffU) << 2;
++			u32 addr1 = addr0 + (((w0 >> 18) & 0x3fU) << 2);
++			u32 addr2 = addr0 + (((w0 >> 24) & 0x3fU) << 2);
++			u32 cnt = (w0 >> 30) & 0x3U;
++
++			seq_printf(m, "  [%u] cnt=%u (%#x=%#x", i, cnt, addr0, items[i * 4 + 1]);
++			if (cnt >= 1)
++				seq_printf(m, ", %#x=%#x", addr1, items[i * 4 + 2]);
++			if (cnt >= 2)
++				seq_printf(m, ", %#x=%#x", addr2, items[i * 4 + 3]);
++			seq_puts(m, ")\n");
++		}
++	}
++
++	seq_puts(m, "\ndm_template geometry words:\n");
++	for (i = 0; i < DM_PARAM_SIZE / 4; i++) {
++		u32 v = dpu->dm_template[i];
++		u32 off = i * 4;
++
++		if ((off >= 0x58 && off <= 0x70) ||
++		    (off >= 0x130 && off <= 0x19f) ||
++		    (off >= 0x1a0 && off <= 0x1f4)) {
++			if (v)
++				seq_printf(m, "  dm+0x%03x = %#010x\n", off, v);
++		}
++	}
++	return 0;
++}
++
 +static ssize_t hw_direct_show(struct device *dev, struct device_attribute *attr,
 +			      char *buf)
 +{
@@ -1430,6 +2168,8 @@ index 000000000..d7e802fe2
 +		dpu->gop_base |= (phys_addr_t)screen_info.ext_lfb_base << 32;
 +	dpu->gop_width = screen_info.lfb_width ? screen_info.lfb_width : 1920;
 +	dpu->gop_height = screen_info.lfb_height ? screen_info.lfb_height : 1080;
++	dpu->active_width = dpu->gop_width;
++	dpu->active_height = dpu->gop_height;
 +	dpu->gop_stride = screen_info.lfb_linelength ?
 +			  screen_info.lfb_linelength : dpu->gop_width * 4;
 +	dpu->gop_size = (size_t)dpu->gop_stride * dpu->gop_height;
@@ -1455,6 +2195,38 @@ index 000000000..d7e802fe2
 +	dpu->snap_dm0_l0_addrh  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR3_H_OFF(0));
 +	dpu->snap_dm0_l0_addrl  = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_START_ADDR0_L_OFF(0));
 +	dpu->snap_dm0_l0_stride = dpu_readl(dpu, DPU_DM_SCENE0_OFF + DM_LAYER_STRIDE0_OFF(0));
++	dpu->snap_itf_img_size  = dpu_readl(dpu, DPU_ITF_CH0_IMG_SIZE);
++	dpu->dsi_snap.mode_ctrl           = dpu_readl(dpu, DPU_DSI_MODE_CTRL);
++	dpu->dsi_snap.por_ctrl            = dpu_readl(dpu, DPU_DSI_POR_CTRL);
++	dpu->dsi_snap.clk_div_ctrl        = dpu_readl(dpu, DPU_DSI_CLK_DIV_CTRL);
++	dpu->dsi_snap.video_vcid          = dpu_readl(dpu, DPU_DSI_VIDEO_VCID);
++	dpu->dsi_snap.video_color_fmt     = dpu_readl(dpu, DPU_DSI_VIDEO_COLOR_FORMAT);
++	dpu->dsi_snap.video_pol_ctrl      = dpu_readl(dpu, DPU_DSI_VIDEO_POL_CTRL);
++	dpu->dsi_snap.video_lp_cmd_timing = dpu_readl(dpu, DPU_DSI_VIDEO_MODE_LP_CMD_TIMING);
++	dpu->dsi_snap.video_mode_ctrl     = dpu_readl(dpu, DPU_DSI_VIDEO_MODE_CTRL);
++	dpu->dsi_snap.video_pkt_len       = dpu_readl(dpu, DPU_DSI_VIDEO_PKT_LEN);
++	dpu->dsi_snap.video_hsa           = dpu_readl(dpu, DPU_DSI_VIDEO_HSA_NUM);
++	dpu->dsi_snap.video_hbp           = dpu_readl(dpu, DPU_DSI_VIDEO_HBP_NUM);
++	dpu->dsi_snap.video_hline         = dpu_readl(dpu, DPU_DSI_VIDEO_HLINE_NUM);
++	dpu->dsi_snap.video_vsa           = dpu_readl(dpu, DPU_DSI_VIDEO_VSA_NUM);
++	dpu->dsi_snap.video_vbp           = dpu_readl(dpu, DPU_DSI_VIDEO_VBP_NUM);
++	dpu->dsi_snap.video_vfp           = dpu_readl(dpu, DPU_DSI_VIDEO_VFP_NUM);
++	dpu->dsi_snap.video_vact          = dpu_readl(dpu, DPU_DSI_VIDEO_VACT_NUM);
++	dpu->dsi_snap.lp_clk_ctrl         = dpu_readl(dpu, DPU_DSI_LP_CLK_CTRL);
++	dpu->dsi_snap.clklane_trans_time  = dpu_readl(dpu, DPU_DSI_CLKLANE_TRANS_TIME);
++	dpu->dsi_snap.datalane_trans_time = dpu_readl(dpu, DPU_DSI_DATALANE_TRNAS_TIME);
++	dpu->dsi_snap.cdphy_rst_ctrl      = dpu_readl(dpu, DPU_DSI_CDPHY_RST_CTRL);
++	dpu->dsi_snap.cdphy_lane_num      = dpu_readl(dpu, DPU_DSI_CDPHY_LANE_NUM);
++	dpu->dsi_snap.cdphy_status        = dpu_readl(dpu, DPU_DSI_CDPHY_STATUS);
++	dpu->dsi_snap.cphy_or_dphy        = dpu_readl(dpu, DPU_DSI_CPHY_OR_DPHY);
++	dpu->dsi_snap.to_time_ctrl        = dpu_readl(dpu, DPU_DSI_TO_TIME_CTRL);
++	dpu->dsi_snap.ldi_ctrl            = dpu_readl(dpu, DPU_DSI0_LDI_CTRL);
++	dpu->dsi_snap.cmd_mod_ctrl        = dpu_readl(dpu, DPU_DSI_CMD_MOD_CTRL);
++	dpu->dsi_snap.ldi_cmd_mod_ctrl    = dpu_readl(dpu, DPU_DSI_LDI_CMD_MOD_CTRL);
++	dpu->dsi_snap.ldi_frm_msk         = dpu_readl(dpu, DPU_DSI0_LDI_FRM_MSK);
++	dpu->dsi_snap.ldi_hrz_ctrl2       = dpu_readl(dpu, DPU_DSI_LDI_DPI0_HRZ_CTRL2);
++	dpu->dsi_snap.ldi_vrt_ctrl2       = dpu_readl(dpu, DPU_DSI_LDI_VRT_CTRL2);
++	dpu->dsi_snap.ldi_hrz_ctrl3       = dpu_readl(dpu, DPU_DSI_LDI_DPI0_HRZ_CTRL3);
 +	dpu->probed_mask = BIT(0) | BIT(2) | BIT(3);
 +
 +	/* Capture full live 2720-byte Scene 0 DM template for zero-copy cmdlist flips */
@@ -1644,6 +2416,7 @@ index 000000000..d7e802fe2
 +	aperture_remove_all_conflicting_devices(DRIVER_NAME);
 +
 +	drm_debugfs_add_file(drm, "charlotte_dpu", charlotte_dpu_debugfs_show, NULL);
++	drm_debugfs_add_file(drm, "charlotte_dpu_timing", charlotte_dpu_timing_debugfs_show, NULL);
 +
 +	ret = drm_dev_register(drm, 0);
 +	if (ret) {
@@ -1729,6 +2502,9 @@ index 000000000..d7e802fe2
 +	if (!dpu)
 +		return 0;
 +
++	if (dpu->dsi_reconfigured)
++		charlotte_dpu_dsi_reconfig(dpu, &dpu->active_mode);
++
 +	/*
 +	 * After cold-boot S4 restore, UEFI / boot kernel leaves DSI0 VSYNC
 +	 * interrupts masked. Re-arm VSYNC/VACT0 if vblank was active before
@@ -1784,10 +2560,10 @@ index 000000000..d7e802fe2
 +MODULE_DESCRIPTION("HiSilicon Kirin 9000C DPU v700 Atomic DRM/KMS driver");
 diff --git a/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c b/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
 new file mode 100644
-index 000000000..ae50a5d48
+index 000000000..7cdb0dc14
 --- /dev/null
 +++ b/drivers/gpu/drm/hisilicon/charlotte/charlotte_lt9611ux_bridge.c
-@@ -0,0 +1,494 @@
+@@ -0,0 +1,992 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Copyright (c) 2026 charlotte-linux contributors
@@ -1831,10 +2607,20 @@ index 000000000..ae50a5d48
 +	u32 gop_width;
 +	u32 gop_height;
 +	u8 chip_id[3];
++	u8 fw_rev;
 +	u8 tx_saved;
++	u8 snap_b025;
++	u8 snap_b028;
++	u8 snap_d0[15];
 +	bool hdmi_blanked;
++	bool ocm_held;
++	bool bypass_active;
++	bool need_mode_check;
++	bool restore_pending;
 +	bool was_blanked_on_suspend;
 +	bool edid_logged;
++	bool timing_programmed;
++	struct drm_display_mode last_mode;
 +};
 +
 +static inline struct charlotte_lt9611ux *
@@ -1905,48 +2691,415 @@ index 000000000..ae50a5d48
 +	msleep(50);
 +}
 +
-+static void lt9611ux_set_output(struct charlotte_lt9611ux *lt, bool enable)
++static void lt9611ux_write_timing_regs_locked(struct charlotte_lt9611ux *lt,
++					      const struct drm_display_mode *mode)
++{
++	u32 vtotal = mode->vtotal;
++	u32 vactive = mode->vdisplay;
++	u32 htotal = mode->htotal;
++	u32 hactive = mode->hdisplay;
++	u32 vsync = mode->vsync_end - mode->vsync_start;
++	u32 hsync = mode->hsync_end - mode->hsync_start;
++	u32 vfp = mode->vsync_start - mode->vdisplay;
++	u32 hfp = mode->hsync_start - mode->hdisplay;
++	u8 val = 0;
++
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xd0) != 0)
++		return;
++
++	(void)lt9611ux_write_byte(lt->client, 0x0d, (u8)(vtotal >> 8));
++	(void)lt9611ux_write_byte(lt->client, 0x0e, (u8)(vtotal & 0xff));
++	(void)lt9611ux_write_byte(lt->client, 0x0f, (u8)(vactive >> 8));
++	(void)lt9611ux_write_byte(lt->client, 0x10, (u8)(vactive & 0xff));
++	(void)lt9611ux_write_byte(lt->client, 0x11, (u8)(htotal >> 8));
++	(void)lt9611ux_write_byte(lt->client, 0x12, (u8)(htotal & 0xff));
++	(void)lt9611ux_write_byte(lt->client, 0x13, (u8)(hactive >> 8));
++	(void)lt9611ux_write_byte(lt->client, 0x14, (u8)(hactive & 0xff));
++	(void)lt9611ux_write_byte(lt->client, 0x15, (u8)(vsync & 0xff));
++
++	val = 0;
++	(void)lt9611ux_read_byte(lt->client, 0x16, &val);
++	(void)lt9611ux_write_byte(lt->client, 0x16,
++				  (val & 0xf0) | ((hsync >> 8) & 0x0f));
++	(void)lt9611ux_write_byte(lt->client, 0x17, (u8)(hsync & 0xff));
++
++	val = 0;
++	(void)lt9611ux_read_byte(lt->client, 0x18, &val);
++	(void)lt9611ux_write_byte(lt->client, 0x18,
++				  (val & 0xf0) | ((vfp >> 8) & 0x0f));
++	(void)lt9611ux_write_byte(lt->client, 0x19, (u8)(vfp & 0xff));
++
++	val = 0;
++	(void)lt9611ux_read_byte(lt->client, 0x1a, &val);
++	(void)lt9611ux_write_byte(lt->client, 0x1a,
++				  (val & 0xf0) | ((hfp >> 8) & 0x0f));
++	(void)lt9611ux_write_byte(lt->client, 0x1b, (u8)(hfp & 0xff));
++}
++
++static bool lt9611ux_ocm_mode_locked_check(struct charlotte_lt9611ux *lt,
++					   const struct drm_display_mode *mode,
++					   u8 *tx_out, u8 *c0_out,
++					   u16 *vact_out, u32 *pclk_out)
++{
++	u8 tx = 0, c0_00 = 0xff, vh = 0, vl = 0;
++	u8 b87 = 0, b88 = 0, b89 = 0;
++	u32 pclk_reg, tol;
++	u16 vact;
++
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x82) == 0)
++		(void)lt9611ux_read_byte(lt->client, 0x7f, &tx);
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xc0) == 0)
++		(void)lt9611ux_read_byte(lt->client, 0x00, &c0_00);
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xd0) == 0) {
++		(void)lt9611ux_read_byte(lt->client, 0x90, &vh);
++		(void)lt9611ux_read_byte(lt->client, 0x91, &vl);
++	}
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x87) == 0) {
++		(void)lt9611ux_read_byte(lt->client, 0x87, &b87);
++		(void)lt9611ux_read_byte(lt->client, 0x88, &b88);
++		(void)lt9611ux_read_byte(lt->client, 0x89, &b89);
++	}
++
++	vact = ((u16)vh << 8) | vl;
++	pclk_reg = ((((u32)(b87 & 0x0f)) << 16) | ((u32)b88 << 8) | b89) * 2U;
++	tol = max_t(u32, (u32)mode->clock / 20U, 1000U);
++
++	if (tx_out)
++		*tx_out = tx;
++	if (c0_out)
++		*c0_out = c0_00;
++	if (vact_out)
++		*vact_out = vact;
++	if (pclk_out)
++		*pclk_out = pclk_reg;
++
++	return tx != 0 && c0_00 == 0 && vact == mode->vdisplay &&
++	       abs((int)pclk_reg - mode->clock) <= (int)tol;
++}
++
++static void lt9611ux_apply_bypass_locked(struct charlotte_lt9611ux *lt,
++					 const struct drm_display_mode *mode)
++{
++	int pclk_khz = mode->clock > 0 ? mode->clock : 148500;
++	u8 a2, r9d, d26, d2d, d31, r86_9e;
++	u32 pclk_half = (u32)pclk_khz / 2U;
++	u8 b87 = 0x10U | (u8)((pclk_half >> 16) & 0x0fU);
++	u8 b88 = (u8)((pclk_half >> 8) & 0xffU);
++	u8 b89 = (u8)(pclk_half & 0xffU);
++	u8 vic = drm_match_cea_mode(mode);
++	u8 csum = (u8)((0x100U - ((0x82U + 0x02U + 0x0dU + 0x12U +
++				   0x28U + 0x08U + vic) & 0xffU)) & 0xffU);
++	u8 cur_d002 = 0, vh = 0, vl = 0, settle, tx_val;
++	u8 m_int = 0, m_frac = 0;
++	u16 vact_cur, vact_after;
++
++	if (pclk_khz >= 85000) {
++		a2 = 0x08;
++		r9d = 0x11;
++		d26 = 0x20;
++		d2d = 0x6f;
++		d31 = 0x0d;
++		r86_9e = 0x77;
++	} else if (pclk_khz >= 45000) {
++		a2 = 0x0a;
++		r9d = 0x11;
++		d26 = 0x20;
++		d2d = 0x6f;
++		d31 = 0x0d;
++		r86_9e = 0x77;
++	} else {
++		a2 = 0x0b;
++		r9d = 0x12;
++		d26 = 0x16;
++		d2d = 0x3f;
++		d31 = 0x01;
++		r86_9e = 0x7f;
++	}
++
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xd0) == 0) {
++		(void)lt9611ux_read_byte(lt->client, 0x02, &cur_d002);
++		(void)lt9611ux_read_byte(lt->client, 0x90, &vh);
++		(void)lt9611ux_read_byte(lt->client, 0x91, &vl);
++	}
++	vact_cur = ((u16)vh << 8) | vl;
++	if (vact_cur == mode->vdisplay && cur_d002 >= 0x05 && cur_d002 <= 0x18) {
++		settle = cur_d002;
++	} else {
++		u32 lane_mhz = max_t(u32, 160U, ((u32)pclk_khz * 62U) / 10000U);
++
++		settle = clamp_t(u8, (u8)(lane_mhz / 60U), 0x06, 0x16);
++	}
++
++	/* 1. Blank TX & mute */
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x82) == 0)
++		(void)lt9611ux_write_byte(lt->client, 0x7f, 0x00);
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xc0) == 0)
++		(void)lt9611ux_write_byte(lt->client, 0x00, 0x03);
++
++	/* 2. Program PLL band, clock range reference, PCR config, and AVI InfoFrame */
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x82) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x9d, r9d);
++		(void)lt9611ux_write_byte(lt->client, 0xa2, a2);
++	}
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x86) == 0)
++		(void)lt9611ux_write_byte(lt->client, 0x9e, r86_9e);
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x87) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x87, b87);
++		(void)lt9611ux_write_byte(lt->client, 0x88, b88);
++		(void)lt9611ux_write_byte(lt->client, 0x89, b89);
++	}
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xd0) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x02, settle);
++		(void)lt9611ux_write_byte(lt->client, 0x06, settle);
++		(void)lt9611ux_write_byte(lt->client, 0x26, d26);
++		(void)lt9611ux_write_byte(lt->client, 0x2d, d2d);
++		(void)lt9611ux_write_byte(lt->client, 0x31, d31);
++	}
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xc8) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x63, csum);
++		(void)lt9611ux_write_byte(lt->client, 0x67, vic);
++	}
++
++	/* 3. Pulse soft reset on 0x81:0c/18/1d/1e so PCR re-acquires cleanly */
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x81) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x0c, 0x00);
++		(void)lt9611ux_write_byte(lt->client, 0x18, 0x00);
++		(void)lt9611ux_write_byte(lt->client, 0x1d, 0x40);
++		(void)lt9611ux_write_byte(lt->client, 0x1e, 0x00);
++		msleep(20);
++		(void)lt9611ux_write_byte(lt->client, 0x0c, 0xee);
++		(void)lt9611ux_write_byte(lt->client, 0x18, 0xf9);
++		(void)lt9611ux_write_byte(lt->client, 0x1d, 0xff);
++		(void)lt9611ux_write_byte(lt->client, 0x1e, 0xe0);
++	}
++
++	/* 4. Restore meter config and re-apply timing, PCR, and AVI InfoFrame */
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x87) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x80, 0x30);
++		(void)lt9611ux_write_byte(lt->client, 0x81, 0x5d);
++		(void)lt9611ux_write_byte(lt->client, 0x82, 0xbf);
++		(void)lt9611ux_write_byte(lt->client, 0x87, b87);
++		(void)lt9611ux_write_byte(lt->client, 0x88, b88);
++		(void)lt9611ux_write_byte(lt->client, 0x89, b89);
++		(void)lt9611ux_write_byte(lt->client, 0x8a, 0x12);
++		(void)lt9611ux_write_byte(lt->client, 0x91, 0x5d);
++		(void)lt9611ux_write_byte(lt->client, 0x92, 0xc0);
++	}
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xd0) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x02, settle);
++		(void)lt9611ux_write_byte(lt->client, 0x06, settle);
++	}
++	lt9611ux_write_timing_regs_locked(lt, mode);
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xd0) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x26, d26);
++		(void)lt9611ux_write_byte(lt->client, 0x2d, d2d);
++		(void)lt9611ux_write_byte(lt->client, 0x31, d31);
++	}
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xc8) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x63, csum);
++		(void)lt9611ux_write_byte(lt->client, 0x67, vic);
++	}
++
++	/* 5. Unmute and wait for hardware PCR lock */
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xc0) == 0) {
++		(void)lt9611ux_write_byte(lt->client, 0x00, 0x00);
++		(void)lt9611ux_write_byte(lt->client, 0x09, 0x07);
++	}
++	msleep(300);
++
++	vh = 0;
++	vl = 0;
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xd0) == 0) {
++		(void)lt9611ux_read_byte(lt->client, 0x90, &vh);
++		(void)lt9611ux_read_byte(lt->client, 0x91, &vl);
++		(void)lt9611ux_read_byte(lt->client, 0xb4, &m_int);
++		(void)lt9611ux_read_byte(lt->client, 0xb5, &m_frac);
++	}
++	vact_after = ((u16)vh << 8) | vl;
++
++	/* 6. Enable HDMI TX while keeping OCM held so fw=0x42 won't mute it */
++	tx_val = lt->tx_saved ? lt->tx_saved : LT9611UX_TX_DEFAULT;
++	if (lt9611ux_write_byte(lt->client, 0xff, 0x82) == 0)
++		(void)lt9611ux_write_byte(lt->client, 0x7f, tx_val);
++
++	lt->ocm_held = true;
++	lt->bypass_active = true;
++	lt->hdmi_blanked = false;
++	dev_info(&lt->client->dev,
++		 "HDMI output enabled (bypass %ux%u@%d pclk=%d a2=%#x vic=%u settle=%#x M=%#02x.%02x vact=%u)\n",
++		 mode->hdisplay, mode->vdisplay, drm_mode_vrefresh(mode),
++		 pclk_khz, a2, vic, settle, m_int, m_frac, vact_after);
++}
++
++static void lt9611ux_set_output(struct charlotte_lt9611ux *lt, bool enable,
++				bool hold_ocm)
 +{
 +	u8 val;
 +	int ret;
 +
 +	mutex_lock(&lt->lock);
-+	if (enable == !lt->hdmi_blanked)
-+		goto out_unlock;
-+
-+	ret = lt9611ux_ocm_hold(lt);
-+	if (ret)
-+		goto out_unlock;
-+
-+	ret = lt9611ux_write_byte(lt->client, 0xff, 0x82);
-+	if (ret) {
-+		if (!lt->hdmi_blanked)
-+			lt9611ux_ocm_release(lt);
-+		goto out_unlock;
-+	}
-+
 +	if (!enable) {
++		if (lt->hdmi_blanked && lt->ocm_held == hold_ocm)
++			goto out_unlock;
++
++		ret = lt9611ux_ocm_hold(lt);
++		if (ret)
++			goto out_unlock;
++
++		ret = lt9611ux_write_byte(lt->client, 0xff, 0x82);
++		if (ret) {
++			if (!lt->ocm_held)
++				lt9611ux_ocm_release(lt);
++			goto out_unlock;
++		}
++
 +		if (lt9611ux_read_byte(lt->client, 0x7f, &val) == 0 && val)
 +			lt->tx_saved = val;
 +		else if (!lt->tx_saved)
 +			lt->tx_saved = LT9611UX_TX_DEFAULT;
 +
-+		/*
-+		 * Disable HDMI TX TMDS drivers (0x827f=0x00) and keep the
-+		 * on-chip MCU paused (0x80ee=0x01) so it does not immediately
-+		 * re-enable output while MIPI-DSI video remains active.
-+		 */
 +		if (lt9611ux_write_byte(lt->client, 0x7f, 0x00) == 0) {
++			msleep(50);
++			if (hold_ocm) {
++				lt->ocm_held = true;
++			} else {
++				/*
++				 * Match Kylin 5.10 lt9611ux_disable(): release
++				 * the on-chip MCU after blanking so it stays
++				 * alive to track MIPI-DSI off/on and mode sets.
++				 */
++				lt9611ux_ocm_release(lt);
++				lt->ocm_held = false;
++			}
 +			lt->hdmi_blanked = true;
-+			dev_info(&lt->client->dev, "HDMI output blanked\n");
-+		} else
++			dev_info(&lt->client->dev,
++				 "HDMI output blanked (ocm_held=%d)\n",
++				 lt->ocm_held ? 1 : 0);
++		} else if (!hold_ocm) {
 +			lt9611ux_ocm_release(lt);
++			lt->ocm_held = false;
++		} else {
++			lt->ocm_held = true;
++		}
 +	} else {
-+		val = lt->tx_saved ? lt->tx_saved : LT9611UX_TX_DEFAULT;
-+		(void)lt9611ux_write_byte(lt->client, 0x7f, val);
-+		lt9611ux_ocm_release(lt);
-+		lt->hdmi_blanked = false;
-+		dev_info(&lt->client->dev, "HDMI output enabled\n");
++		if (!lt->hdmi_blanked)
++			goto out_unlock;
++
++		if (lt->need_mode_check && lt->timing_programmed) {
++			u8 tx = 0, c0_00 = 0xff;
++			u16 vact = 0;
++			u32 pclk_reg = 0;
++			bool locked;
++
++			lt->need_mode_check = false;
++
++			/*
++			 * Give the running 8051 MCU a chance to lock onto the
++			 * new mode natively. If firmware rejects it (e.g.
++			 * fw=0x42 non-whitelisted modes), hold OCM and drive
++			 * the volatile hardware PCR/PLL/AVI registers directly.
++			 */
++			msleep(650);
++			ret = lt9611ux_ocm_hold(lt);
++			if (ret)
++				goto out_unlock;
++
++			locked = lt9611ux_ocm_mode_locked_check(lt, &lt->last_mode,
++								&tx, &c0_00, &vact,
++								&pclk_reg);
++			if (!locked) {
++				lt9611ux_ocm_release(lt);
++				msleep(500);
++				ret = lt9611ux_ocm_hold(lt);
++				if (ret)
++					goto out_unlock;
++				locked = lt9611ux_ocm_mode_locked_check(lt, &lt->last_mode,
++									&tx, &c0_00, &vact,
++									&pclk_reg);
++			}
++
++			if (locked) {
++				lt9611ux_ocm_release(lt);
++				lt->ocm_held = false;
++				lt->bypass_active = false;
++				lt->hdmi_blanked = false;
++				dev_info(&lt->client->dev,
++					 "HDMI output enabled (ocm tx=%#x c0=%#x vact=%u pclk=%u)\n",
++					 tx, c0_00, vact, pclk_reg);
++			} else {
++				lt9611ux_apply_bypass_locked(lt, &lt->last_mode);
++			}
++		} else if (lt->bypass_active && lt->timing_programmed) {
++			u8 vh = 0, vl = 0;
++			u16 vact;
++
++			ret = lt9611ux_ocm_hold(lt);
++			if (ret)
++				goto out_unlock;
++
++			if (lt9611ux_write_byte(lt->client, 0xff, 0xd0) == 0) {
++				(void)lt9611ux_read_byte(lt->client, 0x90, &vh);
++				(void)lt9611ux_read_byte(lt->client, 0x91, &vl);
++			}
++			vact = ((u16)vh << 8) | vl;
++			if (vact != lt->last_mode.vdisplay) {
++				lt9611ux_apply_bypass_locked(lt, &lt->last_mode);
++			} else {
++				val = lt->tx_saved ? lt->tx_saved : LT9611UX_TX_DEFAULT;
++				if (lt9611ux_write_byte(lt->client, 0xff, 0x82) == 0)
++					(void)lt9611ux_write_byte(lt->client, 0x7f, val);
++				lt->ocm_held = true;
++				lt->hdmi_blanked = false;
++				dev_info(&lt->client->dev,
++					 "HDMI output enabled (bypass resume tx=%#x vact=%u)\n",
++					 val, vact);
++			}
++		} else if (lt->ocm_held) {
++			ret = lt9611ux_ocm_hold(lt);
++			if (ret)
++				goto out_unlock;
++			ret = lt9611ux_write_byte(lt->client, 0xff, 0x82);
++			if (ret) {
++				lt9611ux_ocm_release(lt);
++				lt->ocm_held = false;
++				goto out_unlock;
++			}
++			val = lt->tx_saved ? lt->tx_saved : LT9611UX_TX_DEFAULT;
++			(void)lt9611ux_write_byte(lt->client, 0x7f, val);
++			lt9611ux_ocm_release(lt);
++			lt->ocm_held = false;
++			lt->hdmi_blanked = false;
++			dev_info(&lt->client->dev,
++				 "HDMI output enabled (resume tx=%#x)\n", val);
++		} else {
++			u8 tx = 0, b023 = 0, b028 = 0;
++			bool forced = false;
++
++			msleep(100);
++			ret = lt9611ux_ocm_hold(lt);
++			if (ret)
++				goto out_unlock;
++
++			if (lt9611ux_write_byte(lt->client, 0xff, 0x82) == 0)
++				(void)lt9611ux_read_byte(lt->client, 0x7f, &tx);
++			if (lt9611ux_write_byte(lt->client, 0xff, 0xb0) == 0) {
++				(void)lt9611ux_read_byte(lt->client, 0x23, &b023);
++				(void)lt9611ux_read_byte(lt->client, 0x28, &b028);
++			}
++			if (tx == 0 &&
++			    lt9611ux_write_byte(lt->client, 0xff, 0x82) == 0) {
++				val = lt->tx_saved ? lt->tx_saved : LT9611UX_TX_DEFAULT;
++				(void)lt9611ux_write_byte(lt->client, 0x7f, val);
++				tx = val;
++				forced = true;
++			}
++			lt9611ux_ocm_release(lt);
++			lt->ocm_held = false;
++			lt->hdmi_blanked = false;
++			dev_info(&lt->client->dev,
++				 "HDMI output enabled (%s tx=%#x b023=%#x b028=%#x)\n",
++				 forced ? "fallback" : "ocm", tx, b023, b028);
++		}
 +	}
 +
 +out_unlock:
@@ -1966,7 +3119,7 @@ index 000000000..ae50a5d48
 +	if (!ret)
 +		ret = lt9611ux_read_byte(lt->client, 0x23, &hpd_status);
 +
-+	if (!lt->hdmi_blanked)
++	if (!lt->ocm_held)
 +		lt9611ux_ocm_release(lt);
 +
 +	if (ret)
@@ -2007,7 +3160,7 @@ index 000000000..ae50a5d48
 +	}
 +
 +out_release:
-+	if (!lt->hdmi_blanked)
++	if (!lt->ocm_held)
 +		lt9611ux_ocm_release(lt);
 +	return ret;
 +}
@@ -2111,22 +3264,98 @@ index 000000000..ae50a5d48
 +	return count;
 +}
 +
++static void lt9611ux_video_timing_set_locked(struct charlotte_lt9611ux *lt,
++					       const struct drm_display_mode *mode)
++{
++	u8 val = 0;
++
++	if (lt9611ux_ocm_hold(lt))
++		return;
++
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xb0) == 0) {
++		val = 0;
++		(void)lt9611ux_read_byte(lt->client, 0x28, &val);
++		(void)lt9611ux_write_byte(lt->client, 0x28, (val & 0x7d) | 0x02);
++		(void)lt9611ux_write_byte(lt->client, 0x25,
++					  lt->snap_b025 ? lt->snap_b025 : 0x02);
++	}
++
++	lt9611ux_write_timing_regs_locked(lt, mode);
++
++	if (lt9611ux_write_byte(lt->client, 0xff, 0xb0) == 0) {
++		val = 0;
++		(void)lt9611ux_read_byte(lt->client, 0x28, &val);
++		(void)lt9611ux_write_byte(lt->client, 0x28, val | 0x82);
++	}
++
++	lt9611ux_ocm_release(lt);
++	lt->ocm_held = false;
++
++	drm_mode_copy(&lt->last_mode, mode);
++	lt->timing_programmed = true;
++}
++
++static void lt9611ux_bridge_mode_set(struct drm_bridge *bridge,
++				     const struct drm_display_mode *mode,
++				     const struct drm_display_mode *adjusted_mode)
++{
++	struct charlotte_lt9611ux *lt = bridge_to_lt9611ux(bridge);
++	const struct drm_display_mode *m = adjusted_mode ? adjusted_mode : mode;
++	int vrefresh;
++
++	if (!m)
++		return;
++
++	vrefresh = drm_mode_vrefresh(m);
++	if (!lt->timing_programmed &&
++	    m->hdisplay == lt->gop_width &&
++	    m->vdisplay == lt->gop_height &&
++	    vrefresh >= 59 && vrefresh <= 61) {
++		dev_info(&lt->client->dev,
++			 "keeping UEFI timing %ux%u@%d (pclk=%d kHz)\n",
++			 m->hdisplay, m->vdisplay, vrefresh, m->clock);
++		return;
++	}
++
++	mutex_lock(&lt->lock);
++	lt->bypass_active = false;
++	lt->need_mode_check = true;
++	lt9611ux_video_timing_set_locked(lt, m);
++	mutex_unlock(&lt->lock);
++
++	dev_info(&lt->client->dev,
++		 "programmed timing %ux%u@%d (pclk=%d kHz h=%u/%u/%u v=%u/%u/%u blanked=%d)\n",
++		 m->hdisplay, m->vdisplay, vrefresh, m->clock,
++		 m->htotal, m->hsync_start - m->hdisplay,
++		 m->hsync_end - m->hsync_start,
++		 m->vtotal, m->vsync_start - m->vdisplay,
++		 m->vsync_end - m->vsync_start,
++		 lt->hdmi_blanked ? 1 : 0);
++}
++
 +static void lt9611ux_bridge_atomic_enable(struct drm_bridge *bridge,
 +					  struct drm_atomic_state *state)
 +{
-+	lt9611ux_set_output(bridge_to_lt9611ux(bridge), true);
++	lt9611ux_set_output(bridge_to_lt9611ux(bridge), true, false);
 +}
 +
 +static void lt9611ux_bridge_atomic_disable(struct drm_bridge *bridge,
 +					   struct drm_atomic_state *state)
 +{
-+	lt9611ux_set_output(bridge_to_lt9611ux(bridge), false);
++	/*
++	 * Hold OCM (0x80ee=0x01) across DSI shutdown and pure DPMS blanking so
++	 * the MCU does not immediately re-enable 0x827f while DSI0 is still
++	 * streaming. On modesets, bridge->mode_set() releases OCM after DSI0
++	 * is stopped; on pure DPMS resume, atomic_enable() restores 0x827f.
++	 */
++	lt9611ux_set_output(bridge_to_lt9611ux(bridge), false, true);
 +}
 +
 +static const struct drm_bridge_funcs charlotte_lt9611ux_bridge_funcs = {
 +	.attach = lt9611ux_bridge_attach,
 +	.detect = lt9611ux_bridge_detect,
 +	.get_modes = lt9611ux_bridge_get_modes,
++	.mode_set = lt9611ux_bridge_mode_set,
 +	.atomic_enable = lt9611ux_bridge_atomic_enable,
 +	.atomic_disable = lt9611ux_bridge_atomic_disable,
 +	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
@@ -2168,8 +3397,18 @@ index 000000000..ae50a5d48
 +		if (lt9611ux_write_byte(client, 0xff, 0xb0) == 0) {
 +			u8 st = 0;
 +
++			(void)lt9611ux_read_byte(client, 0x21, &lt->fw_rev);
 +			if (lt9611ux_read_byte(client, 0x23, &st) == 0)
 +				hpd = !!(st & BIT(1));
++			(void)lt9611ux_read_byte(client, 0x25, &lt->snap_b025);
++			(void)lt9611ux_read_byte(client, 0x28, &lt->snap_b028);
++		}
++		if (lt9611ux_write_byte(client, 0xff, 0xd0) == 0) {
++			u8 reg;
++
++			for (reg = 0; reg < sizeof(lt->snap_d0); reg++)
++				(void)lt9611ux_read_byte(client, 0x0d + reg,
++							 &lt->snap_d0[reg]);
 +		}
 +		lt9611ux_ocm_release(lt);
 +	}
@@ -2184,9 +3423,13 @@ index 000000000..ae50a5d48
 +		return ret;
 +
 +	dev_info(dev,
-+		 "LT9611UX HDMI bridge ready (id=%02x:%02x:%02x, tx=%#x, hpd=%d)\n",
++		 "LT9611UX HDMI bridge ready (id=%02x:%02x:%02x, fw=%#x, tx=%#x, hpd=%d)\n",
 +		 lt->chip_id[0], lt->chip_id[1], lt->chip_id[2],
-+		 lt->tx_saved, hpd ? 1 : 0);
++		 lt->fw_rev, lt->tx_saved, hpd ? 1 : 0);
++	dev_info(dev,
++		 "UEFI timing regs: b025=%#x b028=%#x d00d..1b=%*ph\n",
++		 lt->snap_b025, lt->snap_b028,
++		 (int)sizeof(lt->snap_d0), lt->snap_d0);
 +	return 0;
 +}
 +
@@ -2198,7 +3441,7 @@ index 000000000..ae50a5d48
 +		return 0;
 +
 +	lt->was_blanked_on_suspend = lt->hdmi_blanked;
-+	lt9611ux_set_output(lt, false);
++	lt9611ux_set_output(lt, false, true);
 +	return 0;
 +}
 +
@@ -2210,7 +3453,7 @@ index 000000000..ae50a5d48
 +		return 0;
 +
 +	if (!lt->was_blanked_on_suspend)
-+		lt9611ux_set_output(lt, true);
++		lt9611ux_set_output(lt, true, false);
 +	return 0;
 +}
 +
@@ -2238,12 +3481,42 @@ index 000000000..ae50a5d48
 +		return 0;
 +
 +	if (!lt->was_blanked_on_suspend) {
-+		mutex_lock(&lt->lock);
-+		lt->hdmi_blanked = true;
-+		mutex_unlock(&lt->lock);
-+		lt9611ux_set_output(lt, true);
++		if (lt->timing_programmed) {
++			/*
++			 * Defer re-enabling LT9611UX until pm_complete() so
++			 * charlotte_dpu_restore() finishes reconfiguring DSI0
++			 * while HDMI TX is cleanly blanked.
++			 */
++			lt9611ux_set_output(lt, false, true);
++			lt->restore_pending = true;
++		} else {
++			mutex_lock(&lt->lock);
++			lt->hdmi_blanked = true;
++			lt->ocm_held = false;
++			lt->bypass_active = false;
++			mutex_unlock(&lt->lock);
++			lt9611ux_set_output(lt, true, false);
++		}
 +	}
 +	return 0;
++}
++
++static void charlotte_lt9611ux_pm_complete(struct device *dev)
++{
++	struct charlotte_lt9611ux *lt = dev_get_drvdata(dev);
++
++	if (!lt || !lt->restore_pending)
++		return;
++
++	lt->restore_pending = false;
++	mutex_lock(&lt->lock);
++	lt->bypass_active = false;
++	lt9611ux_video_timing_set_locked(lt, &lt->last_mode);
++	lt->need_mode_check = true;
++	lt->hdmi_blanked = true;
++	mutex_unlock(&lt->lock);
++
++	lt9611ux_set_output(lt, true, false);
 +}
 +
 +static const struct dev_pm_ops charlotte_lt9611ux_pm_ops = {
@@ -2253,6 +3526,7 @@ index 000000000..ae50a5d48
 +	.thaw     = pm_sleep_ptr(charlotte_lt9611ux_thaw),
 +	.poweroff = pm_sleep_ptr(charlotte_lt9611ux_suspend),
 +	.restore  = pm_sleep_ptr(charlotte_lt9611ux_restore),
++	.complete = pm_sleep_ptr(charlotte_lt9611ux_pm_complete),
 +};
 +
 +static const struct of_device_id charlotte_lt9611ux_of_match[] = {

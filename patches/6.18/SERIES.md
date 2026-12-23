@@ -19,6 +19,6 @@
 | `0011` | `ufs: charlotte: add HUF S per-core queues, UniPro window, and S4 restore` | HUF-S 每核队列、私有 UniPro 窗口 HS-G4 协商、快速拒绝不支持的 peer DME 与 S4 恢复 |
 | `0012` | `usb: dwc3/xhci: add Kirin 9000C USB3 host and no-dma-mask quirk` | DWC3 / xHCI 主机与 `ExitBootServices` 后 DMA 停机加固 |
 | `0013` | `PCI: dwc: add Kirin 9000C charlotte PCIe RC driver with S4 power-cycle` | PCIe0 RC、`kphy v1` 初始化表、FF-A TBU bypass 与 S4 冷启重训 |
-| `0014` | `drm/hisilicon: add Kirin 9000C DPU DRM/KMS and standalone LT9611UX bridge` | DPU v700 Atomic DRM/KMS、离屏 shmem GEM（含 arm64 PoC cache 同步）与独立 LT9611UX `drm_bridge`（EDID / HPD / DPMS / s2idle / S4） |
+| `0014` | `drm/hisilicon: add Kirin 9000C DPU DRM/KMS and standalone LT9611UX bridge` | DPU v700 Atomic DRM/KMS、动态 DSI0 CDPHY PLL 模式切换（含 `htotal` 校验 1-port 预设）、离屏 shmem GEM 与独立 LT9611UX `drm_bridge`（EDID / HPD / DPMS / s2idle / S4 及 `fw=0x42` 易失寄存器接管） |
 | `0015` | `ASoC: hisilicon: add Kirin 9000C ASP dual-card audio and HWCXEXT codec` | ASP DMAC/AXI2TDM、标准双声卡（`charlotte-analog` / `charlotte-hdmi`）与 CX11880 Codec |
 | `0016` | `arm64: dts: hisilicon: add Kirin 9000C SoC and W515x board device trees` | `charlotte.dtsi`、`charlotte-9000c.dts` 与 `charlotte-w515x.dts`（含 OF thermal-zones、OPP 能耗模型与 `hisilicon,edid-bridge`） |
