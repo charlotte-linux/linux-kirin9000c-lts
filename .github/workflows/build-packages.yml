@@ -121,6 +121,7 @@ jobs:
           set -euo pipefail
           TAG_NOTES=""
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            git -C linux-kirin9000c-lts fetch --force --no-tags --depth=1 origin "refs/tags/${GITHUB_REF_NAME}:refs/tags/${GITHUB_REF_NAME}" || true
             TAG_NOTES="$(git -C linux-kirin9000c-lts for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}")"
           fi
           {
