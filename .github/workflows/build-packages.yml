@@ -115,24 +115,40 @@ jobs:
           path: dist/*
           retention-days: 30
 
+      - name: Prepare release notes
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+        run: |
+          set -euo pipefail
+          TAG_NOTES=""
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            TAG_NOTES="$(git -C linux-kirin9000c-lts for-each-ref --format='%(contents)' "refs/tags/${GITHUB_REF_NAME}")"
+          fi
+          {
+            printf '%s\n' "Mainline Linux \`${{ steps.meta.outputs.kver }}-kirin9000c-lts\` packages for HiSilicon Kirin 9000C (\`charlotte\`), bundled with BTF-matched Maleoon 910 GPU module \`hvgr_kmd.ko\` (\`kirin9000c-hvgr-dkms@${{ steps.meta.outputs.hvgr_sha }}\`)."
+            if [[ -n "${TAG_NOTES}" ]]; then
+              printf '\n### Changelog\n%s\n' "${TAG_NOTES}"
+            fi
+            printf '\n'
+            printf '%s\n' \
+              "### Packages" \
+              "- **Fedora / RHEL (RPM)**: \`linux-kirin9000c-lts-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}.aarch64.rpm\`" \
+              "- **Debian / Ubuntu / Kylin (DEB)**: \`linux-kirin9000c-lts_${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}_arm64.deb\`" \
+              "- **Arch Linux ARM**: \`linux-kirin9000c-lts-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}-aarch64.pkg.tar.zst\`" \
+              "" \
+              "### Notes" \
+              "- Packages contain only GPL-2.0 kernel binaries, DTBs, \`hvgr_kmd.ko\`, and \`/etc/grub.d/42_kirin9000c_lts\` (no proprietary firmware)." \
+              "- For Maleoon 910 GPU acceleration, extract \`jmcp_riscv_cf.bin\` from your factory system partition to \`/lib/firmware/jmcp_riscv_cf.bin\` and install [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat)." \
+              "- After installation, regenerate GRUB (\`update-grub\` / \`grub2-mkconfig\` / \`grub-mkconfig\`) or use [kirin9000c-boot-harness](https://github.com/charlotte-linux/kirin9000c-boot-harness) on dual-boot machines."
+          } > release_body.md
+          cat release_body.md
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('v{0}-{1}', steps.meta.outputs.kver, steps.meta.outputs.pkg_release) }}
           name: "linux-kirin9000c-lts ${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}"
-          body: |
-            Mainline Linux `${{ steps.meta.outputs.kver }}-kirin9000c-lts` packages for HiSilicon Kirin 9000C (`charlotte`), bundled with BTF-matched Maleoon 910 GPU module `hvgr_kmd.ko` (`kirin9000c-hvgr-dkms@${{ steps.meta.outputs.hvgr_sha }}`).
-
-            ### Packages
-            - **Fedora / RHEL (RPM)**: `linux-kirin9000c-lts-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}.aarch64.rpm`
-            - **Debian / Ubuntu / Kylin (DEB)**: `linux-kirin9000c-lts_${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}_arm64.deb`
-            - **Arch Linux ARM**: `linux-kirin9000c-lts-${{ steps.meta.outputs.kver }}-${{ steps.meta.outputs.pkg_release }}-aarch64.pkg.tar.zst`
-
-            ### Notes
-            - Packages contain only GPL-2.0 kernel binaries, DTBs, `hvgr_kmd.ko`, and `/etc/grub.d/42_kirin9000c_lts` (no proprietary firmware).
-            - For Maleoon 910 GPU acceleration, extract `jmcp_riscv_cf.bin` from your factory system partition to `/lib/firmware/jmcp_riscv_cf.bin` and install [maleoon910-wayland-compat](https://github.com/charlotte-linux/maleoon910-wayland-compat).
-            - After installation, regenerate GRUB (`update-grub` / `grub2-mkconfig` / `grub-mkconfig`) or use [kirin9000c-boot-harness](https://github.com/charlotte-linux/kirin9000c-boot-harness) on dual-boot machines.
+          body_path: release_body.md
           files: |
             dist/*.rpm
             dist/*.deb
